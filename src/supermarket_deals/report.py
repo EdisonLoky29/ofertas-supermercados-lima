@@ -1,0 +1,566 @@
+"""Report generation (JSON, Markdown, interactive HTML) and deal change tracking."""
+
+from __future__ import annotations
+
+import html
+import json
+from datetime import datetime, timedelta, timezone, tzinfo
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from .analyzer import analyze_deals
+from .models import Deal, StoreResult
+
+
+def get_lima_tz() -> tzinfo:
+    """Return America/Lima timezone, falling back to fixed UTC-5 on Windows without tzdata."""
+    try:
+        return ZoneInfo("America/Lima")
+    except ZoneInfoNotFoundError:
+        return timezone(timedelta(hours=-5), name="PET")
+
+
+LIMA_TZ = get_lima_tz()
+
+FOOD_CATEGORY_KEYWORDS: tuple[str, ...] = (
+    "abarrote",
+    "alimento",
+    "desayuno",
+    "bebida",
+    "licor",
+    "cerveza",
+    "vino",
+    "lácteo",
+    "lacteo",
+    "huevo",
+    "carne",
+    "ave",
+    "pollo",
+    "pescado",
+    "marisco",
+    "embutido",
+    "fiambre",
+    "queso",
+    "fruta",
+    "verdura",
+    "panader",
+    "pasteler",
+    "congelado",
+    "snack",
+    "dulce",
+    "golosina",
+    "comida",
+    "despensa",
+    "fresco",
+)
+
+
+def is_food_or_grocery(category: str) -> bool:
+    """Return True when category name belongs to food, groceries, or beverages."""
+    cat_low = category.lower()
+    return any(kw in cat_low for kw in FOOD_CATEGORY_KEYWORDS)
+
+
+def annotate_deal_changes(deals: list[Deal], seen_path: Path) -> None:
+    """Compare deals against previous snapshot and update seen_deals.json."""
+    previous: dict[str, float] = {}
+    if seen_path.exists():
+        try:
+            loaded = json.loads(seen_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                previous = {str(k): float(v) for k, v in loaded.items()}
+        except (ValueError, OSError):
+            previous = {}
+
+    updated: dict[str, float] = {}
+    for deal in deals:
+        key = deal.unique_key
+        prev_price = previous.get(key)
+        if prev_price is None:
+            deal.is_new_deal = True
+        elif deal.sale_price < prev_price:
+            deal.price_dropped = True
+        updated[key] = deal.sale_price
+
+    seen_path.parent.mkdir(parents=True, exist_ok=True)
+    seen_path.write_text(json.dumps(updated, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _status_badge(status: str) -> str:
+    """Return human-readable Spanish status label."""
+    labels = {
+        "ok": "OK",
+        "partial": "Parcial",
+        "blocked": "Bloqueado (anti-bot)",
+        "error": "Error",
+    }
+    return labels.get(status, status)
+
+
+def _verdict_label(verdict: str) -> str:
+    labels = {
+        "recomendado": "✅ Vale la pena",
+        "normal": "⚖️ Normal",
+        "revisar": "⚠️ Revisar",
+    }
+    return labels.get(verdict, verdict)
+
+
+def build_markdown_report(
+    deals: list[Deal],
+    store_results: list[StoreResult],
+    generated_at: datetime,
+    min_discount_pct: float,
+    max_rows: int = 80,
+) -> str:
+    """Render a concise Markdown summary of top deals and store statuses."""
+    recommended_count = sum(1 for d in deals if d.value_verdict == "recomendado")
+    flagged_count = sum(1 for d in deals if d.value_verdict == "revisar")
+    lines = [
+        f"# Mejores Ofertas en Supermercados (Lima Metropolitana)",
+        "",
+        f"- **Actualizado:** {generated_at.strftime('%Y-%m-%d %H:%M:%S %Z')}",
+        f"- **Filtro:** Descuento >= {min_discount_pct:.0f}% | Recojo en tienda o delivery gratuito (tiendas 1P / SLA verificado)",
+        f"- **Total de ofertas calificadas:** {len(deals)} (`{recommended_count}` ✅ Vale la pena · `{flagged_count}` ⚠️ Posible precio inflado/revisar)",
+        "",
+        "## Estado por supermercado",
+        "",
+        "| Supermercado | Estado | Categorías | Ofertas | Detalle |",
+        "| --- | --- | ---: | ---: | --- |",
+    ]
+
+    for res in store_results:
+        detail = res.error_message or "Extracción completada"
+        lines.append(
+            f"| {res.store} | {_status_badge(res.status)} | {res.categories_scanned} | {len(res.deals)} | {detail} |"
+        )
+
+    lines.extend(["", "## Top Compras Reales Recomendadas (sin precios inflados)", ""])
+    best_real = [d for d in deals if d.value_verdict == "recomendado"]
+    if not best_real:
+        lines.append("_No se detectaron ofertas recomendadas con los criterios actuales._")
+    else:
+        lines.extend(
+            [
+                "| # | Tienda | Producto | Categoría | Antes | Ahora | Unitario | Desc. | Análisis |",
+                "| ---: | --- | --- | --- | ---: | ---: | --- | ---: | --- |",
+            ]
+        )
+        for idx, deal in enumerate(best_real[:35], start=1):
+            safe_name = deal.name.replace("|", "-")
+            lines.append(
+                f"| {idx} | {deal.store} | [{safe_name}]({deal.url}) | {deal.category} | "
+                f"S/ {deal.list_price:.2f} | **S/ {deal.sale_price:.2f}** | {deal.unit_price_label or '-'} | "
+                f"**-{deal.discount_pct:.0f}%** | {deal.value_reason} |"
+            )
+
+    lines.extend(["", "## Top ofertas en Comida, Abarrotes y Bebidas", ""])
+    food_deals = [d for d in deals if is_food_or_grocery(d.category) and "ropero" not in d.name.lower()]
+    if not food_deals:
+        lines.append("_No se encontraron ofertas de comida/abarrotes que cumplan los filtros._")
+    else:
+        lines.extend(
+            [
+                "| # | Tienda | Producto | Categoría | Antes | Ahora | Unitario | Desc. | Veredicto | Logística |",
+                "| ---: | --- | --- | --- | ---: | ---: | --- | ---: | --- | --- |",
+            ]
+        )
+        for idx, deal in enumerate(food_deals[:40], start=1):
+            tag = "🆕 " if deal.is_new_deal else ("📉 " if deal.price_dropped else "")
+            safe_name = deal.name.replace("|", "-")
+            lines.append(
+                f"| {idx} | {deal.store} | {tag}[{safe_name}]({deal.url}) | {deal.category} | "
+                f"S/ {deal.list_price:.2f} | **S/ {deal.sale_price:.2f}** | {deal.unit_price_label or '-'} | "
+                f"**-{deal.discount_pct:.0f}%** | {_verdict_label(deal.value_verdict)} | {deal.logistics_note} |"
+            )
+
+    lines.extend(["", f"## Top {min(len(deals), max_rows)} mejores descuentos (Todas las categorías)", ""])
+    if not deals:
+        lines.append("_No se encontraron ofertas que cumplan los filtros en esta ejecución._")
+        return "\n".join(lines) + "\n"
+
+    lines.extend(
+        [
+            "| # | Tienda | Producto | Categoría | Antes | Ahora | Desc. | Veredicto | Análisis |",
+            "| ---: | --- | --- | --- | ---: | ---: | ---: | --- | --- |",
+        ]
+    )
+
+    for idx, deal in enumerate(deals[:max_rows], start=1):
+        tag = "🆕 " if deal.is_new_deal else ("📉 " if deal.price_dropped else "")
+        safe_name = deal.name.replace("|", "-")
+        lines.append(
+            f"| {idx} | {deal.store} | {tag}[{safe_name}]({deal.url}) | {deal.category} | "
+            f"S/ {deal.list_price:.2f} | **S/ {deal.sale_price:.2f}** | "
+            f"**-{deal.discount_pct:.0f}%** | {_verdict_label(deal.value_verdict)} | {deal.value_reason} |"
+        )
+
+    return "\n".join(lines) + "\n"
+
+
+def build_html_report(
+    deals: list[Deal],
+    store_results: list[StoreResult],
+    generated_at: datetime,
+    min_discount_pct: float,
+) -> str:
+    """Render an interactive standalone HTML dashboard for browsing supermarket deals."""
+    recommended_count = sum(1 for d in deals if d.value_verdict == "recomendado")
+    normal_count = sum(1 for d in deals if d.value_verdict == "normal")
+    flagged_count = sum(1 for d in deals if d.value_verdict == "revisar")
+    deals_json = json.dumps([d.to_dict() for d in deals], ensure_ascii=False)
+    stores_json = json.dumps([r.to_dict() for r in store_results], ensure_ascii=False)
+    updated_str = html.escape(generated_at.strftime("%Y-%m-%d %H:%M:%S %Z"))
+
+    return f"""<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ofertas Supermercados Lima ({updated_str})</title>
+  <style>
+    :root {{
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+      --link: #38bdf8;
+    }}
+    * {{ box-sizing: border-box; }}
+    body {{
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 24px;
+    }}
+    .container {{ max-width: 1320px; margin: 0 auto; }}
+    header {{
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 20px;
+    }}
+    h1 {{ margin: 0; font-size: 1.6rem; }}
+    .meta {{ color: var(--muted); font-size: 0.9rem; }}
+    .status-grid {{
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 12px;
+      margin-bottom: 20px;
+    }}
+    .status-card {{
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }}
+    .status-card .name {{ font-weight: 700; font-size: 1rem; }}
+    .status-card .badge {{
+      display: inline-block;
+      margin-top: 6px;
+      font-size: 0.78rem;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+    }}
+    .badge-ok {{ background: rgba(34,197,94,.2); color: var(--accent); }}
+    .badge-blocked, .badge-error {{ background: rgba(239,68,68,.2); color: var(--danger); }}
+    .badge-partial {{ background: rgba(245,158,11,.2); color: var(--warn); }}
+    .controls {{
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      margin-bottom: 18px;
+    }}
+    input, select {{
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 0.92rem;
+    }}
+    input[type="search"] {{ flex: 1 1 240px; }}
+    .deals-grid {{
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+      gap: 14px;
+    }}
+    .deal-card {{
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+    }}
+    .deal-top {{ display: flex; justify-content: space-between; align-items: center; gap: 8px; }}
+    .store-pill {{
+      font-size: 0.78rem;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: #0ea5e922;
+      color: var(--link);
+    }}
+    .disc-pill {{
+      font-size: 0.85rem;
+      font-weight: 800;
+      padding: 3px 9px;
+      border-radius: 6px;
+      background: #22c55e22;
+      color: var(--accent);
+    }}
+    .deal-img {{
+      width: 100%;
+      height: 150px;
+      object-fit: contain;
+      background: #ffffff;
+      border-radius: 8px;
+      padding: 6px;
+    }}
+    .deal-title {{
+      font-weight: 600;
+      font-size: 0.95rem;
+      line-height: 1.3;
+      color: var(--text);
+      text-decoration: none;
+    }}
+    .deal-title:hover {{ color: var(--link); text-decoration: underline; }}
+    .deal-cat {{ font-size: 0.8rem; color: var(--muted); }}
+    .prices {{ display: flex; align-items: baseline; gap: 10px; }}
+    .sale-price {{ font-size: 1.25rem; font-weight: 800; color: var(--accent); }}
+    .list-price {{ font-size: 0.88rem; color: var(--muted); text-decoration: line-through; }}
+    .logistics {{ font-size: 0.8rem; color: #cbd5e1; }}
+    .new-tag {{ color: #fde047; font-size: 0.78rem; font-weight: 700; }}
+    .verdict {{ font-size: 0.78rem; font-weight: 700; padding: 3px 8px; border-radius: 6px; display: inline-block; margin-top: 6px; }}
+    .verdict-recomendado {{ background: rgba(34,197,94,.2); color: var(--accent); }}
+    .verdict-normal {{ background: rgba(148,163,184,.18); color: #cbd5e1; }}
+    .verdict-revisar {{ background: rgba(245,158,11,.22); color: var(--warn); }}
+    .reason {{ font-size: 0.77rem; color: var(--muted); margin-top: 4px; line-height: 1.3; }}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Ofertas Supermercados Lima</h1>
+        <div class="meta">Actualizado: {updated_str} &middot; Descuento mínimo base: {min_discount_pct:.0f}%</div>
+      </div>
+      <div id="countLabel" class="meta"></div>
+    </header>
+
+    <section id="statusGrid" class="status-grid"></section>
+
+    <section class="controls">
+      <input id="searchInput" type="search" placeholder="Buscar producto, marca o categoría..." />
+      <select id="storeFilter"><option value="">Todas las tiendas</option></select>
+      <select id="categoryFilter"><option value="">Todas las categorías</option></select>
+      <select id="minDiscFilter">
+        <option value="30">30%+ desc.</option>
+        <option value="40">40%+ desc.</option>
+        <option value="50">50%+ desc.</option>
+        <option value="60">60%+ desc.</option>
+      </select>
+      <select id="sortBy">
+        <option value="discount">Mayor % descuento</option>
+        <option value="savings">Mayor ahorro (S/)</option>
+        <option value="price_asc">Menor precio</option>
+      </select>
+      <select id="verdictFilter">
+        <option value="">Todos los análisis ({len(deals)})</option>
+        <option value="recomendado">✅ Solo los que valen la pena ({recommended_count})</option>
+        <option value="no_inflado">✅ Vale la pena + ⚖️ Normal ({recommended_count + normal_count})</option>
+        <option value="revisar">⚠️ Solo posibles inflados ({flagged_count})</option>
+      </select>
+      <label style="font-size:0.88rem;display:flex;align-items:center;gap:6px;">
+        <input id="foodOnly" type="checkbox" /> Solo comida, abarrotes y bebidas
+      </label>
+      <label style="font-size:0.88rem;display:flex;align-items:center;gap:6px;">
+        <input id="verifiedOnly" type="checkbox" /> Solo recojo/delivery gratis verificado
+      </label>
+    </section>
+
+    <main id="dealsGrid" class="deals-grid"></main>
+  </div>
+
+  <script>
+    const STORES = {stores_json};
+    const DEALS = {deals_json};
+    const FOOD_KWS = {json.dumps(list(FOOD_CATEGORY_KEYWORDS), ensure_ascii=False)};
+
+    const statusGrid = document.getElementById('statusGrid');
+    const dealsGrid = document.getElementById('dealsGrid');
+    const storeFilter = document.getElementById('storeFilter');
+    const categoryFilter = document.getElementById('categoryFilter');
+    const searchInput = document.getElementById('searchInput');
+    const minDiscFilter = document.getElementById('minDiscFilter');
+    const sortBy = document.getElementById('sortBy');
+    const verdictFilter = document.getElementById('verdictFilter');
+    const foodOnly = document.getElementById('foodOnly');
+    const verifiedOnly = document.getElementById('verifiedOnly');
+    const countLabel = document.getElementById('countLabel');
+
+    function esc(s) {{
+      return String(s ?? '').replace(/[&<>"']/g, c => ({{
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }}[c]));
+    }}
+
+    STORES.forEach(s => {{
+      const cls = s.status === 'ok' ? 'badge-ok' : (s.status === 'partial' ? 'badge-partial' : 'badge-blocked');
+      const card = document.createElement('div');
+      card.className = 'status-card';
+      card.innerHTML = `
+        <div class="name">${{esc(s.store)}}</div>
+        <span class="badge ${{cls}}">${{esc(s.status.toUpperCase())}} &middot; ${{s.deals_count}} ofertas</span>
+        <div class="meta" style="margin-top:6px;font-size:0.78rem;">${{esc(s.error_message || (s.categories_scanned + ' categorías'))}}</div>
+      `;
+      statusGrid.appendChild(card);
+    }});
+
+    [...new Set(DEALS.map(d => d.store))].sort().forEach(st => {{
+      const opt = document.createElement('option');
+      opt.value = st; opt.textContent = st;
+      storeFilter.appendChild(opt);
+    }});
+
+    [...new Set(DEALS.map(d => d.category))].sort().forEach(cat => {{
+      const opt = document.createElement('option');
+      opt.value = cat; opt.textContent = cat;
+      categoryFilter.appendChild(opt);
+    }});
+
+    function render() {{
+      const q = searchInput.value.trim().toLowerCase();
+      const st = storeFilter.value;
+      const cat = categoryFilter.value;
+      const minD = Number(minDiscFilter.value || 0);
+      const vFilter = verdictFilter.value;
+      const onlyFood = foodOnly.checked;
+      const onlyVer = verifiedOnly.checked;
+
+      let filtered = DEALS.filter(d => {{
+        if (st && d.store !== st) return false;
+        if (cat && d.category !== cat) return false;
+        if (d.discount_pct < minD) return false;
+        if (vFilter === 'recomendado' && d.value_verdict !== 'recomendado') return false;
+        if (vFilter === 'no_inflado' && d.value_verdict === 'revisar') return false;
+        if (vFilter === 'revisar' && d.value_verdict !== 'revisar') return false;
+        if (onlyFood) {{
+          const cLow = (d.category || '').toLowerCase();
+          if (!FOOD_KWS.some(kw => cLow.includes(kw))) return false;
+        }}
+        if (onlyVer && d.pickup_available !== true && d.free_delivery !== true) return false;
+        if (q) {{
+          const hay = `${{d.name}} ${{d.brand}} ${{d.category}} ${{d.store}}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }}
+        return true;
+      }});
+
+      const mode = sortBy.value;
+      filtered.sort((a, b) => {{
+        if (mode === 'savings') return b.savings - a.savings || b.discount_pct - a.discount_pct;
+        if (mode === 'price_asc') return a.sale_price - b.sale_price;
+        return b.discount_pct - a.discount_pct || b.savings - a.savings;
+      }});
+
+      countLabel.textContent = `Mostrando ${{filtered.length}} de ${{DEALS.length}} ofertas`;
+      dealsGrid.innerHTML = filtered.slice(0, 240).map(d => `
+        <article class="deal-card">
+          <div>
+            <div class="deal-top">
+              <span class="store-pill">${{esc(d.store)}}</span>
+              <span class="disc-pill">-${{Math.round(d.discount_pct)}}%</span>
+            </div>
+            ${{d.is_new_deal ? '<div class="new-tag" style="margin-top:6px;">🆕 Nueva oferta</div>' : (d.price_dropped ? '<div class="new-tag" style="margin-top:6px;">📉 Bajó aún más</div>' : '')}}
+            ${{d.image_url ? `<img class="deal-img" loading="lazy" src="${{esc(d.image_url)}}" alt="${{esc(d.name)}}" style="margin-top:8px;" />` : ''}}
+            <div style="margin-top:10px;">
+              <a class="deal-title" href="${{esc(d.url)}}" target="_blank" rel="noopener noreferrer">${{esc(d.name)}}</a>
+              <div class="deal-cat">${{esc(d.brand ? d.brand + ' · ' : '')}}${{esc(d.category)}}</div>
+            </div>
+          </div>
+          <div>
+            <div class="prices">
+              <span class="sale-price">S/ ${{Number(d.sale_price).toFixed(2)}}</span>
+              <span class="list-price">S/ ${{Number(d.list_price).toFixed(2)}}</span>
+              ${{d.unit_price_label ? `<span class="meta">(${{esc(d.unit_price_label)}})</span>` : ''}}
+            </div>
+            <div class="logistics">Ahorras S/ ${{Number(d.savings).toFixed(2)}}${{d.stock ? ` &middot; Stock: ${{d.stock}}` : ''}} &middot; ${{esc(d.logistics_note)}}</div>
+            <span class="verdict verdict-${{esc(d.value_verdict || 'normal')}}">${{d.value_verdict === 'recomendado' ? '✅ Vale la pena' : (d.value_verdict === 'revisar' ? '⚠️ Posible inflado' : '⚖️ Normal')}}</span>
+            ${{d.value_reason ? `<div class="reason">${{esc(d.value_reason)}}</div>` : ''}}
+          </div>
+        </article>
+      `).join('');
+    }}
+
+    [searchInput, storeFilter, categoryFilter, minDiscFilter, sortBy, verdictFilter, foodOnly, verifiedOnly]
+      .forEach(el => el.addEventListener('input', render));
+    render();
+  </script>
+</body>
+</html>
+"""
+
+
+def write_reports(
+    deals: list[Deal],
+    store_results: list[StoreResult],
+    output_dir: Path,
+    min_discount_pct: float,
+    generated_at: datetime | None = None,
+    update_history: bool = True,
+    docs_dir: Path | None = None,
+) -> dict[str, Path]:
+    """Persist JSON, Markdown, HTML, and optional GitHub Pages docs/index.html."""
+    now = generated_at or datetime.now(LIMA_TZ)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    annotate_deal_changes(deals, output_dir / "seen_deals.json")
+    analyze_deals(deals, history_path=(output_dir / "price_history.json") if update_history else None)
+
+    json_path = output_dir / "latest_deals.json"
+    md_path = output_dir / "reporte_ofertas.md"
+    html_path = output_dir / "reporte_ofertas.html"
+
+    payload: dict[str, Any] = {
+        "generated_at": now.isoformat(),
+        "min_discount_pct": min_discount_pct,
+        "stores": [r.to_dict() for r in store_results],
+        "deals_count": len(deals),
+        "deals": [d.to_dict() for d in deals],
+    }
+    json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    md_path.write_text(
+        build_markdown_report(deals, store_results, now, min_discount_pct),
+        encoding="utf-8",
+    )
+    html_content = build_html_report(deals, store_results, now, min_discount_pct)
+    html_path.write_text(html_content, encoding="utf-8")
+
+    result_paths: dict[str, Path] = {"json": json_path, "markdown": md_path, "html": html_path}
+    if docs_dir is not None:
+        docs_dir.mkdir(parents=True, exist_ok=True)
+        index_path = docs_dir / "index.html"
+        index_path.write_text(html_content, encoding="utf-8")
+        nojekyll_path = docs_dir / ".nojekyll"
+        if not nojekyll_path.exists():
+            nojekyll_path.write_text("", encoding="utf-8")
+        result_paths["docs_index"] = index_path
+    return result_paths
