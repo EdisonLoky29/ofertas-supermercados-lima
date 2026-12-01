@@ -74,7 +74,7 @@ def _extract_price_from_list(prices: list[dict[str, Any]], target_types: tuple[s
 def parse_tottus_results_list(
     results: list[dict[str, Any]],
     category_name: str,
-    min_discount_pct: float = 30.0,
+    min_discount_pct: float = 10.0,
 ) -> list[Deal]:
     """Convert Falabella/Tottus results entries into Deal objects."""
     deals: list[Deal] = []
@@ -140,7 +140,7 @@ def parse_tottus_results_list(
 def parse_tottus_next_data(
     html_doc: str,
     category_name: str,
-    min_discount_pct: float = 30.0,
+    min_discount_pct: float = 10.0,
 ) -> list[Deal]:
     """Extract discounted products from Tottus/Falabella __NEXT_DATA__ JSON."""
     parser = _NextDataParser()
@@ -206,7 +206,7 @@ def _fetch_tottus_category(
 
 
 def scrape_tottus(
-    min_discount_pct: float = 30.0,
+    min_discount_pct: float = 10.0,
     include_marketplace: bool = False,
     timeout: float = 10.0,
     progress_cb: Callable[[str], None] | None = None,

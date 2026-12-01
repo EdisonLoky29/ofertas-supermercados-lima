@@ -372,6 +372,8 @@ def build_html_report(
       <select id="storeFilter"><option value="">Todas las tiendas</option></select>
       <select id="categoryFilter"><option value="">Todas las categorías</option></select>
       <select id="minDiscFilter">
+        <option value="10">10%+ desc.</option>
+        <option value="20">20%+ desc.</option>
         <option value="30">30%+ desc.</option>
         <option value="40">40%+ desc.</option>
         <option value="50">50%+ desc.</option>

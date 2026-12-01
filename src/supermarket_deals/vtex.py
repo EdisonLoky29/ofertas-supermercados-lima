@@ -143,7 +143,7 @@ def regional_tuple_for_item(regional_seller_ids: tuple[str, ...]) -> tuple[str, 
 def parse_vtex_product(
     raw: dict[str, Any],
     store: VtexStoreConfig,
-    min_discount_pct: float = 30.0,
+    min_discount_pct: float = 10.0,
     official_seller_ids: tuple[str, ...] | None = None,
     regional_seller_ids: tuple[str, ...] = (),
     now_utc: datetime | None = None,
@@ -560,7 +560,7 @@ def select_balanced_candidates(
 
 def scrape_vtex_store(
     store: VtexStoreConfig,
-    min_discount_pct: float = 30.0,
+    min_discount_pct: float = 10.0,
     max_pages_per_category: int = 1,
     page_size: int = 50,
     verify_top_logistics: int = 300,

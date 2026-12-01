@@ -1,11 +1,11 @@
 # Ofertas Supermercados Perú (Lima Metropolitana)
 
-Scraper en Python para consultar los mejores descuentos ($\ge 30\%$) en todas las categorías de **Metro, Wong, Plaza Vea, Makro y Tottus**, priorizando productos oficiales (1P) con **recojo en tienda** o **delivery gratuito**, análisis de **precios inflados** y publicación automática en **GitHub Pages**.
+Scraper en Python para consultar los mejores descuentos ($\ge 10\%$) en todas las categorías de **Metro, Wong, Plaza Vea, Makro y Tottus**, priorizando productos oficiales (1P) con **recojo en tienda** o **delivery gratuito**, análisis de **precios inflados** y publicación automática en **GitHub Pages**.
 
 ## 1. Primera prueba manual (en tu PowerShell)
 
 ```powershell
-uv run --offline --project "C:\Users\edison.rosales\.gemini\antigravity\scratch\supermarket-deals-peru" python -u -m supermarket_deals.cli --min-discount 30 --postal-code 15103 --pickup "Angelica Gamarra"
+uv run --offline --project "C:\Users\edison.rosales\.gemini\antigravity\scratch\supermarket-deals-peru" python -u -m supermarket_deals.cli --min-discount 10 --postal-code 15103 --pickup "Angelica Gamarra"
 ```
 
 Al terminar, revisa:
@@ -40,7 +40,7 @@ $projectDir = "C:\Users\edison.rosales\.gemini\antigravity\scratch\supermarket-d
 
 $action = New-ScheduledTaskAction `
   -Execute $uvExe `
-  -Argument "run --offline --project `"$projectDir`" python -u -m supermarket_deals.cli --min-discount 30 --postal-code 15103 --pickup `"Angelica Gamarra`" --git-push" `
+  -Argument "run --offline --project `"$projectDir`" python -u -m supermarket_deals.cli --min-discount 10 --postal-code 15103 --pickup `"Angelica Gamarra`" --git-push" `
   -WorkingDirectory $projectDir
 
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).Date.AddHours((Get-Date).Hour + 1) -RepetitionInterval (New-TimeSpan -Hours 1)

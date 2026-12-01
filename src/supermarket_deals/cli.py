@@ -28,7 +28,7 @@ def _log(msg: str) -> None:
 
 
 def run_scrape(
-    min_discount_pct: float = 30.0,
+    min_discount_pct: float = 10.0,
     max_pages_per_category: int = 1,
     verify_top_logistics: int = 300,
     include_marketplace: bool = False,
@@ -113,8 +113,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--min-discount",
         type=float,
-        default=30.0,
-        help="Porcentaje mínimo de descuento (default: 30).",
+        default=10.0,
+        help="Porcentaje mínimo de descuento (default: 10).",
     )
     parser.add_argument(
         "--pages",
