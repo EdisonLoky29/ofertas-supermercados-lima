@@ -18,20 +18,25 @@ from .models import Deal, StoreResult
 
 @dataclass(frozen=True, slots=True)
 class VtexStoreConfig:
-    """Configuration for a VTEX-powered supermarket."""
+    """Configuration for a VTEX-powered supermarket or department store."""
 
     name: str
     base_url: str
+    store_type: str = "supermercado"  # "supermercado" | "tienda"
     official_seller_ids: tuple[str, ...] = ("1",)
     default_postal_code: str = "15001"  # Lima Metropolitana
 
 
 VTEX_STORES: tuple[VtexStoreConfig, ...] = (
-    VtexStoreConfig(name="Metro", base_url="https://www.metro.pe"),
-    VtexStoreConfig(name="Wong", base_url="https://www.wong.pe"),
-    VtexStoreConfig(name="Plaza Vea", base_url="https://www.plazavea.com.pe"),
-    VtexStoreConfig(name="Vivanda", base_url="https://www.vivanda.com.pe"),
-    VtexStoreConfig(name="Makro", base_url="https://www.makro.plazavea.com.pe"),
+    VtexStoreConfig(name="Metro", base_url="https://www.metro.pe", store_type="supermercado"),
+    VtexStoreConfig(name="Wong", base_url="https://www.wong.pe", store_type="supermercado"),
+    VtexStoreConfig(name="Plaza Vea", base_url="https://www.plazavea.com.pe", store_type="supermercado"),
+    VtexStoreConfig(name="Vivanda", base_url="https://www.vivanda.com.pe", store_type="supermercado"),
+    VtexStoreConfig(name="Makro", base_url="https://www.makro.plazavea.com.pe", store_type="supermercado"),
+    VtexStoreConfig(name="Flora & Fauna", base_url="https://www.florayfauna.pe", store_type="supermercado"),
+    VtexStoreConfig(name="Vega", base_url="https://www.vega.pe", store_type="supermercado"),
+    VtexStoreConfig(name="Oechsle", base_url="https://www.oechsle.pe", store_type="tienda"),
+    VtexStoreConfig(name="Promart", base_url="https://www.promart.pe", store_type="tienda"),
 )
 
 POSTAL_COORDINATES: dict[str, list[float]] = {
@@ -195,6 +200,7 @@ def parse_vtex_product(
 
         candidate = Deal(
             store=store.name,
+            store_type=store.store_type,
             product_id=product_id,
             sku_id=str(item.get("itemId") or ""),
             name=display_name,
@@ -572,7 +578,12 @@ def scrape_vtex_store(
     progress_cb: Callable[[str], None] | None = None,
 ) -> StoreResult:
     """Scrape top-discounted deals across categories and verify live checkout stock/price."""
-    result = StoreResult(store=store.name, base_url=store.base_url, status="ok")
+    result = StoreResult(
+        store=store.name,
+        base_url=store.base_url,
+        status="ok",
+        store_type=store.store_type,
+    )
     deals_by_key: dict[str, Deal] = {}
     seller_by_key: dict[str, str] = {}
     active_postal = postal_code or store.default_postal_code

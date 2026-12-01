@@ -28,6 +28,16 @@ PRIVATE_OR_CLEARANCE_BRANDS: tuple[str, ...] = (
     "kuzler",
     "cuisine & co",
     "cuisine&co",
+    "basement",
+    "sybilla",
+    "university club",
+    "alaniz",
+    "jbe",
+    "marquis",
+    "bauker",
+    "just home collection",
+    "roberta allen",
+    "mica",
 )
 
 STOPWORDS: set[str] = {

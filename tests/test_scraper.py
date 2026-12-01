@@ -12,9 +12,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from supermarket_deals.analyzer import analyze_deals, extract_unit_price  # noqa: E402
+from supermarket_deals.falabella import FALABELLA_STORES, parse_falabella_results_list  # noqa: E402
 from supermarket_deals.models import Deal, StoreResult  # noqa: E402
 from supermarket_deals.publisher import find_git_executable, publish_docs_to_github  # noqa: E402
 from supermarket_deals.report import get_lima_tz, is_food_or_grocery, write_reports  # noqa: E402
+from supermarket_deals.ripley import parse_ripley_html, parse_ripley_products_list  # noqa: E402
 from supermarket_deals.tottus import parse_tottus_next_data  # noqa: E402
 from supermarket_deals.vtex import (  # noqa: E402
     VtexStoreConfig,
@@ -473,6 +475,63 @@ class SupermarketScraperTests(unittest.TestCase):
                 called_cmds = [" ".join(c.args[0]) for c in mock_run.call_args_list]
                 self.assertTrue(any("commit" in c for c in called_cmds))
                 self.assertTrue(any("push" in c for c in called_cmds))
+
+    def test_falabella_saga_sodimac_and_ripley_parsers(self) -> None:
+        saga_cfg = next(c for c in FALABELLA_STORES if c.name == "Saga Falabella")
+        saga_deals = parse_falabella_results_list(
+            [
+                {
+                    "productId": "F1",
+                    "skuId": "F1-S",
+                    "displayName": "Zapatillas Running",
+                    "brand": "Nike",
+                    "url": "/falabella-pe/product/F1",
+                    "sellerName": "Falabella",
+                    "prices": [
+                        {"type": "eventPrice", "price": ["199.00"]},
+                        {"type": "normalPrice", "price": ["399.00"]},
+                    ],
+                },
+                {
+                    "productId": "F2",
+                    "skuId": "F2-S",
+                    "displayName": "Reloj Externo",
+                    "sellerName": "Tienda Externa SAC",
+                    "prices": [
+                        {"type": "eventPrice", "price": ["50.00"]},
+                        {"type": "normalPrice", "price": ["100.00"]},
+                    ],
+                },
+            ],
+            category_name="Moda Hombre",
+            config=saga_cfg,
+            min_discount_pct=10.0,
+        )
+        self.assertEqual(len(saga_deals), 2)
+        self.assertEqual(saga_deals[0].store_type, "tienda")
+        self.assertTrue(saga_deals[0].is_official_seller)
+        self.assertFalse(saga_deals[1].is_official_seller)
+
+        ripley_html = (
+            '<html><script>window.__PRELOADED_STATE__ = {"products": {"items": ['
+            '{"partNumber": "20001", "name": "Casaca Denim", "brand": "Index", '
+            '"url": "/casaca-denim-20001", "isMarketplaceProduct": false, '
+            '"isAvailableForPickup": true, '
+            '"prices": {"listPrice": 200.0, "offerPrice": 99.0}}'
+            ']}};</script></html>'
+        )
+        ripley_deals = parse_ripley_html(ripley_html, category_name="Moda Mujer", min_discount_pct=10.0)
+        self.assertEqual(len(ripley_deals), 1)
+        self.assertEqual(ripley_deals[0].store, "Ripley")
+        self.assertEqual(ripley_deals[0].store_type, "tienda")
+        self.assertTrue(ripley_deals[0].pickup_available)
+        self.assertEqual(ripley_deals[0].discount_pct, 50.5)
+
+        out_of_stock_ripley = parse_ripley_products_list(
+            [{"partNumber": "X", "name": "Sin stock", "isOutOfStock": True, "prices": {"listPrice": 100, "offerPrice": 40}}],
+            category_name="Hogar",
+        )
+        self.assertEqual(out_of_stock_ripley, [])
 
 
 if __name__ == "__main__":

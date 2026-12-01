@@ -1,4 +1,4 @@
-"""CLI entry point for scraping Peruvian supermarket discounts."""
+"""CLI entry point for scraping Peruvian supermarket and retail store discounts."""
 
 from __future__ import annotations
 
@@ -9,10 +9,11 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 
+from .falabella import FALABELLA_STORES, scrape_falabella_store
 from .models import Deal, StoreResult
 from .publisher import publish_docs_to_github
 from .report import is_food_or_grocery, write_reports
-from .tottus import scrape_tottus
+from .ripley import scrape_ripley
 from .vtex import VTEX_STORES, scrape_vtex_store
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -20,11 +21,25 @@ DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "output"
 DEFAULT_DOCS_DIR = PROJECT_ROOT / "docs"
 _PRINT_LOCK = threading.Lock()
 
+STORE_TYPE_BY_NAME: dict[str, str] = {
+    **{c.name: c.store_type for c in VTEX_STORES},
+    **{c.name: c.store_type for c in FALABELLA_STORES},
+    "Ripley": "tienda",
+}
+
 
 def _log(msg: str) -> None:
     """Thread-safe unbuffered console logging."""
     with _PRINT_LOCK:
         print(msg, flush=True)
+
+
+def _matches_type(store_type: str, filter_mode: str) -> bool:
+    if filter_mode == "supermercados":
+        return store_type == "supermercado"
+    if filter_mode == "tiendas":
+        return store_type == "tienda"
+    return True
 
 
 def run_scrape(
@@ -36,11 +51,12 @@ def run_scrape(
     pickup_query: str = "",
     min_stock: int = 4,
     selected_stores: set[str] | None = None,
+    store_type_filter: str = "todos",
     output_dir: Path = DEFAULT_OUTPUT_DIR,
     docs_dir: Path | None = DEFAULT_DOCS_DIR,
     quiet: bool = False,
 ) -> tuple[list[Deal], list[StoreResult], dict[str, Path]]:
-    """Run all configured supermarket scrapers in parallel and write reports."""
+    """Run all configured supermarket and store scrapers in parallel and write reports."""
     tasks = []
     store_results: list[StoreResult] = []
     progress_cb = None if quiet else _log
@@ -48,17 +64,27 @@ def run_scrape(
     vtex_targets = [
         cfg
         for cfg in VTEX_STORES
-        if not selected_stores or cfg.name.lower() in selected_stores
+        if _matches_type(cfg.store_type, store_type_filter)
+        and (not selected_stores or cfg.name.lower() in selected_stores)
     ]
-    run_tottus = not selected_stores or "tottus" in selected_stores
-    total_stores = len(vtex_targets) + (1 if run_tottus else 0)
+    falabella_targets = [
+        cfg
+        for cfg in FALABELLA_STORES
+        if _matches_type(cfg.store_type, store_type_filter)
+        and (not selected_stores or cfg.name.lower() in selected_stores)
+    ]
+    run_ripley = _matches_type("tienda", store_type_filter) and (
+        not selected_stores or "ripley" in selected_stores
+    )
+
+    total_stores = len(vtex_targets) + len(falabella_targets) + (1 if run_ripley else 0)
     if not quiet:
         _log(
-            f"Iniciando extracción en {total_stores} supermercado(s) "
+            f"Iniciando extracción en {total_stores} tienda(s) "
             f"(CP {postal_code}, descuento >= {min_discount_pct:.0f}%)..."
         )
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=10) as pool:
         for cfg in vtex_targets:
             tasks.append(
                 pool.submit(
@@ -74,10 +100,20 @@ def run_scrape(
                     progress_cb=progress_cb,
                 )
             )
-        if run_tottus:
+        for cfg in falabella_targets:
             tasks.append(
                 pool.submit(
-                    scrape_tottus,
+                    scrape_falabella_store,
+                    cfg,
+                    min_discount_pct=min_discount_pct,
+                    include_marketplace=include_marketplace,
+                    progress_cb=progress_cb,
+                )
+            )
+        if run_ripley:
+            tasks.append(
+                pool.submit(
+                    scrape_ripley,
                     min_discount_pct=min_discount_pct,
                     include_marketplace=include_marketplace,
                     progress_cb=progress_cb,
@@ -87,7 +123,7 @@ def run_scrape(
         for fut in as_completed(tasks):
             store_results.append(fut.result())
 
-    store_results.sort(key=lambda r: r.store)
+    store_results.sort(key=lambda r: (r.store_type, r.store))
     all_deals: list[Deal] = []
     for res in store_results:
         all_deals.extend(res.deals)
@@ -108,7 +144,7 @@ def run_scrape(
 def main(argv: list[str] | None = None) -> int:
     """Parse CLI arguments, execute scraping, and print a concise summary."""
     parser = argparse.ArgumentParser(
-        description="Extrae mejores descuentos en supermercados de Lima (recojo en tienda / delivery gratis)."
+        description="Extrae mejores descuentos en supermercados y tiendas de Lima (recojo en tienda / delivery gratis)."
     )
     parser.add_argument(
         "--min-discount",
@@ -150,7 +186,13 @@ def main(argv: list[str] | None = None) -> int:
         "--stores",
         type=str,
         default="",
-        help="Lista separada por comas (ej: Metro,Wong,Plaza Vea,Vivanda,Makro,Tottus).",
+        help="Lista separada por comas (ej: Metro,Wong,Plaza Vea,Tottus,Saga Falabella,Ripley,Oechsle,Promart,Sodimac).",
+    )
+    parser.add_argument(
+        "--store-type",
+        choices=("todos", "supermercados", "tiendas"),
+        default="todos",
+        help="Filtrar ejecución por tipo: todos, supermercados o tiendas (default: todos).",
     )
     parser.add_argument(
         "--include-marketplace",
@@ -186,21 +228,19 @@ def main(argv: list[str] | None = None) -> int:
             print(f"No existe {json_path}", flush=True)
             return 1
         raw = json.loads(json_path.read_text(encoding="utf-8"))
-        deals = [
-            Deal(
-                **{
-                    k: v
-                    for k, v in item.items()
-                    if k in Deal.__dataclass_fields__
-                }
+        deals = []
+        for item in raw.get("deals") or []:
+            filtered = {k: v for k, v in item.items() if k in Deal.__dataclass_fields__}
+            filtered.setdefault(
+                "store_type", STORE_TYPE_BY_NAME.get(filtered.get("store", ""), "supermercado")
             )
-            for item in raw.get("deals") or []
-        ]
+            deals.append(Deal(**filtered))
         results = [
             StoreResult(
                 store=s["store"],
                 base_url=s["base_url"],
                 status=s["status"],
+                store_type=s.get("store_type") or STORE_TYPE_BY_NAME.get(s["store"], "supermercado"),
                 deals=[d for d in deals if d.store == s["store"]],
                 categories_scanned=s.get("categories_scanned", 0),
                 raw_products_seen=s.get("raw_products_seen", 0),
@@ -234,16 +274,18 @@ def main(argv: list[str] | None = None) -> int:
             pickup_query=args.pickup,
             min_stock=args.min_stock,
             selected_stores=selected,
+            store_type_filter=args.store_type,
             output_dir=args.output_dir,
             docs_dir=DEFAULT_DOCS_DIR,
             quiet=args.quiet,
         )
 
-    print("\n=== Resumen por supermercado ===", flush=True)
+    print("\n=== Resumen por tienda ===", flush=True)
     for res in results:
         msg = f" | {res.error_message}" if res.error_message else ""
+        kind = "super" if res.store_type == "supermercado" else "tienda"
         print(
-            f"- {res.store:<10} | estado={res.status:<7} | cats={res.categories_scanned:<2} "
+            f"- {res.store:<14} ({kind:<6}) | estado={res.status:<7} | cats={res.categories_scanned:<2} "
             f"| ofertas={len(res.deals)}{msg}",
             flush=True,
         )
@@ -252,7 +294,13 @@ def main(argv: list[str] | None = None) -> int:
     recommended = [d for d in deals if d.value_verdict == "recomendado"]
     flagged = [d for d in deals if d.value_verdict == "revisar"]
     print(f"Análisis de valor: {len(recommended)} ✅ Vale la pena | {len(flagged)} ⚠️ Posible precio inflado/revisar", flush=True)
-    food_deals = [d for d in deals if is_food_or_grocery(d.category) and "ropero" not in d.name.lower()]
+    food_deals = [
+        d
+        for d in deals
+        if d.store_type == "supermercado"
+        and is_food_or_grocery(d.category)
+        and "ropero" not in d.name.lower()
+    ]
     if food_deals:
         print(f"\nTop 10 en Comida, Abarrotes y Bebidas ({len(food_deals)} encontradas):", flush=True)
         for idx, d in enumerate(food_deals[:10], start=1):

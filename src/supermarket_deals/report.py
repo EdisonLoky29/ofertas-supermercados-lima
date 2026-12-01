@@ -126,14 +126,15 @@ def build_markdown_report(
         "",
         "## Estado por supermercado",
         "",
-        "| Supermercado | Estado | Categorías | Ofertas | Detalle |",
-        "| --- | --- | ---: | ---: | --- |",
+        "| Tienda | Tipo | Estado | Categorías | Ofertas | Detalle |",
+        "| --- | --- | --- | ---: | ---: | --- |",
     ]
 
     for res in store_results:
         detail = res.error_message or "Extracción completada"
+        kind_label = "Supermercado" if res.store_type == "supermercado" else "Tienda/Hogar"
         lines.append(
-            f"| {res.store} | {_status_badge(res.status)} | {res.categories_scanned} | {len(res.deals)} | {detail} |"
+            f"| {res.store} | {kind_label} | {_status_badge(res.status)} | {res.categories_scanned} | {len(res.deals)} | {detail} |"
         )
 
     lines.extend(["", "## Top Compras Reales Recomendadas (sin precios inflados)", ""])
@@ -156,7 +157,13 @@ def build_markdown_report(
             )
 
     lines.extend(["", "## Top ofertas en Comida, Abarrotes y Bebidas", ""])
-    food_deals = [d for d in deals if is_food_or_grocery(d.category) and "ropero" not in d.name.lower()]
+    food_deals = [
+        d
+        for d in deals
+        if d.store_type == "supermercado"
+        and is_food_or_grocery(d.category)
+        and "ropero" not in d.name.lower()
+    ]
     if not food_deals:
         lines.append("_No se encontraron ofertas de comida/abarrotes que cumplan los filtros._")
     else:
@@ -369,6 +376,11 @@ def build_html_report(
 
     <section class="controls">
       <input id="searchInput" type="search" placeholder="Buscar producto, marca o categoría..." />
+      <select id="storeTypeFilter">
+        <option value="">Supermercados y Tiendas</option>
+        <option value="supermercado">🛒 Solo Supermercados</option>
+        <option value="tienda">🏬 Solo Tiendas por dpto. / Hogar</option>
+      </select>
       <select id="storeFilter"><option value="">Todas las tiendas</option></select>
       <select id="categoryFilter"><option value="">Todas las categorías</option></select>
       <select id="minDiscFilter">
@@ -408,6 +420,7 @@ def build_html_report(
 
     const statusGrid = document.getElementById('statusGrid');
     const dealsGrid = document.getElementById('dealsGrid');
+    const storeTypeFilter = document.getElementById('storeTypeFilter');
     const storeFilter = document.getElementById('storeFilter');
     const categoryFilter = document.getElementById('categoryFilter');
     const searchInput = document.getElementById('searchInput');
@@ -426,10 +439,11 @@ def build_html_report(
 
     STORES.forEach(s => {{
       const cls = s.status === 'ok' ? 'badge-ok' : (s.status === 'partial' ? 'badge-partial' : 'badge-blocked');
+      const kind = s.store_type === 'tienda' ? 'Tienda/Hogar' : 'Supermercado';
       const card = document.createElement('div');
       card.className = 'status-card';
       card.innerHTML = `
-        <div class="name">${{esc(s.store)}}</div>
+        <div class="name">${{esc(s.store)}} <span class="meta" style="font-weight:400;font-size:0.75rem;">(${{kind}})</span></div>
         <span class="badge ${{cls}}">${{esc(s.status.toUpperCase())}} &middot; ${{s.deals_count}} ofertas</span>
         <div class="meta" style="margin-top:6px;font-size:0.78rem;">${{esc(s.error_message || (s.categories_scanned + ' categorías'))}}</div>
       `;
@@ -450,6 +464,7 @@ def build_html_report(
 
     function render() {{
       const q = searchInput.value.trim().toLowerCase();
+      const sType = storeTypeFilter.value;
       const st = storeFilter.value;
       const cat = categoryFilter.value;
       const minD = Number(minDiscFilter.value || 0);
@@ -458,6 +473,7 @@ def build_html_report(
       const onlyVer = verifiedOnly.checked;
 
       let filtered = DEALS.filter(d => {{
+        if (sType && (d.store_type || 'supermercado') !== sType) return false;
         if (st && d.store !== st) return false;
         if (cat && d.category !== cat) return false;
         if (d.discount_pct < minD) return false;
@@ -484,7 +500,7 @@ def build_html_report(
       }});
 
       countLabel.textContent = `Mostrando ${{filtered.length}} de ${{DEALS.length}} ofertas`;
-      dealsGrid.innerHTML = filtered.slice(0, 240).map(d => `
+      dealsGrid.innerHTML = filtered.map(d => `
         <article class="deal-card">
           <div>
             <div class="deal-top">
@@ -512,7 +528,7 @@ def build_html_report(
       `).join('');
     }}
 
-    [searchInput, storeFilter, categoryFilter, minDiscFilter, sortBy, verdictFilter, foodOnly, verifiedOnly]
+    [searchInput, storeTypeFilter, storeFilter, categoryFilter, minDiscFilter, sortBy, verdictFilter, foodOnly, verifiedOnly]
       .forEach(el => el.addEventListener('input', render));
     render();
   </script>

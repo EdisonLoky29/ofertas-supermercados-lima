@@ -21,6 +21,7 @@ class Deal:
     discount_pct: float
     savings: float
     url: str
+    store_type: str = "supermercado"  # "supermercado" | "tienda"
     image_url: str = ""
     seller_name: str = ""
     is_official_seller: bool = True
@@ -65,6 +66,7 @@ class StoreResult:
     store: str
     base_url: str
     status: str  # "ok", "partial", "blocked", "error"
+    store_type: str = "supermercado"
     deals: list[Deal] = field(default_factory=list)
     categories_scanned: int = 0
     raw_products_seen: int = 0
@@ -76,6 +78,7 @@ class StoreResult:
             "store": self.store,
             "base_url": self.base_url,
             "status": self.status,
+            "store_type": self.store_type,
             "deals_count": len(self.deals),
             "categories_scanned": self.categories_scanned,
             "raw_products_seen": self.raw_products_seen,

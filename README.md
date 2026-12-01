@@ -1,6 +1,6 @@
 # Ofertas Supermercados Perú (Lima Metropolitana)
 
-Scraper en Python para consultar los mejores descuentos ($\ge 10\%$) en todas las categorías de **Metro, Wong, Plaza Vea, Makro y Tottus**, priorizando productos oficiales (1P) con **recojo en tienda** o **delivery gratuito**, análisis de **precios inflados** y publicación automática en **GitHub Pages**.
+Scraper en Python para consultar los mejores descuentos ($\ge 10\%$) en **supermercados** (**Metro, Wong, Plaza Vea, Makro, Tottus, Flora & Fauna, Vega**) y **tiendas por departamento / hogar** (**Saga Falabella, Ripley, Oechsle, Promart, Sodimac**), priorizando productos oficiales (1P) con **recojo en tienda** o **delivery gratuito**, análisis de **precios inflados** y publicación automática en **GitHub Pages**.
 
 ## 1. Primera prueba manual (en tu PowerShell)
 
