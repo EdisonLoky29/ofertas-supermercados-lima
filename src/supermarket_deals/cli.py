@@ -65,7 +65,11 @@ def run_scrape(
         cfg
         for cfg in VTEX_STORES
         if _matches_type(cfg.store_type, store_type_filter)
-        and (not selected_stores or cfg.name.lower() in selected_stores)
+        and (
+            cfg.name.lower() in selected_stores
+            if selected_stores
+            else cfg.enabled_by_default
+        )
     ]
     falabella_targets = [
         cfg

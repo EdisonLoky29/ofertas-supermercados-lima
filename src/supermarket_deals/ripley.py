@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import urllib.error
+from html.parser import HTMLParser
 from typing import Any, Callable
 from urllib.parse import quote, urljoin
 
@@ -22,10 +23,60 @@ RIPLEY_SEARCH_TERMS: tuple[tuple[str, str], ...] = (
     ("Belleza", "perfume"),
 )
 
-_PRELOADED_RE = re.compile(
-    r"window\.__PRELOADED_STATE__\s*=\s*(\{.*?\})\s*(?:;|</script>)",
-    re.DOTALL,
+_STATE_MARKERS = (
+    "window.__PRELOADED_STATE__",
+    "__PRELOADED_STATE__",
 )
+
+
+class _NextDataParser(HTMLParser):
+    """Extract inner text of `<script id="__NEXT_DATA__">`."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._capture = False
+        self.chunks: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() == "script" and dict(attrs).get("id") == "__NEXT_DATA__":
+            self._capture = True
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "script" and self._capture:
+            self._capture = False
+
+    def handle_data(self, data: str) -> None:
+        if self._capture:
+            self.chunks.append(data)
+
+
+def _extract_balanced_json(html_doc: str, marker: str) -> Any | None:
+    """Decode the JSON object immediately following `<marker> =` using JSONDecoder.raw_decode."""
+    idx = html_doc.find(marker)
+    if idx == -1:
+        return None
+    brace_idx = html_doc.find("{", idx + len(marker))
+    if brace_idx == -1:
+        return None
+    try:
+        obj, _ = json.JSONDecoder().raw_decode(html_doc, brace_idx)
+        return obj
+    except ValueError:
+        return None
+
+
+def _collect_ripley_product_dicts(node: Any, found: list[dict[str, Any]]) -> None:
+    """Recursively locate Ripley product dicts containing partNumber/uniqueID and prices."""
+    if isinstance(node, list):
+        for elem in node:
+            _collect_ripley_product_dicts(elem, found)
+    elif isinstance(node, dict):
+        if ("partNumber" in node or "uniqueID" in node) and isinstance(node.get("prices"), dict):
+            found.append(node)
+            return
+        for val in node.values():
+            if isinstance(val, (dict, list)):
+                _collect_ripley_product_dicts(val, found)
 
 
 def parse_ripley_products_list(
@@ -42,6 +93,8 @@ def parse_ripley_products_list(
             continue
 
         prices = item.get("prices") or {}
+        if not isinstance(prices, dict):
+            continue
         list_price = float(prices.get("listPrice") or 0)
         sale_price = float(
             prices.get("offerPrice")
@@ -49,7 +102,6 @@ def parse_ripley_products_list(
             or prices.get("discountPrice")
             or 0
         )
-        # Prefer unconditional offerPrice over Ripley-card-only price when available
         if prices.get("offerPrice") and float(prices["offerPrice"]) > 0:
             sale_price = float(prices["offerPrice"])
 
@@ -108,24 +160,30 @@ def parse_ripley_html(
     category_name: str,
     min_discount_pct: float = 10.0,
 ) -> list[Deal]:
-    """Extract products from window.__PRELOADED_STATE__ in Ripley search HTML."""
-    match = _PRELOADED_RE.search(html_doc)
-    if not match:
-        return []
-    try:
-        state = json.loads(match.group(1))
-    except ValueError:
+    """Extract products from __PRELOADED_STATE__ or __NEXT_DATA__ in Ripley search HTML."""
+    state: Any | None = None
+    for marker in _STATE_MARKERS:
+        state = _extract_balanced_json(html_doc, marker)
+        if state is not None:
+            break
+
+    if state is None:
+        parser = _NextDataParser()
+        parser.feed(html_doc)
+        raw_next = "".join(parser.chunks).strip()
+        if raw_next:
+            try:
+                state = json.loads(raw_next)
+            except ValueError:
+                state = None
+
+    if state is None:
         return []
 
-    products = (
-        (state.get("products") or {}).get("items")
-        or state.get("products")
-        or []
-    )
-    if not isinstance(products, list):
-        return []
+    found: list[dict[str, Any]] = []
+    _collect_ripley_product_dicts(state, found)
     return parse_ripley_products_list(
-        products, category_name=category_name, min_discount_pct=min_discount_pct
+        found, category_name=category_name, min_discount_pct=min_discount_pct
     )
 
 
@@ -146,10 +204,11 @@ def _fetch_ripley_category(
     if resp.status_code == 200:
         try:
             payload = resp.json()
-            products = payload.get("products") if isinstance(payload, dict) else payload
-            if isinstance(products, list) and products:
+            found: list[dict[str, Any]] = []
+            _collect_ripley_product_dicts(payload, found)
+            if found:
                 return True, parse_ripley_products_list(
-                    products, category_name=category_name, min_discount_pct=min_discount_pct
+                    found, category_name=category_name, min_discount_pct=min_discount_pct
                 )
         except ValueError:
             pass
@@ -166,9 +225,13 @@ def _fetch_ripley_category(
     if html_resp.status_code != 200:
         log(f"{category_name}: HTTP {html_resp.status_code}")
         return False, []
-    return True, parse_ripley_html(
+
+    parsed = parse_ripley_html(
         html_resp.text, category_name=category_name, min_discount_pct=min_discount_pct
     )
+    if not parsed and not re.search(r"__PRELOADED_STATE__|__NEXT_DATA__", html_resp.text):
+        log(f"{category_name}: HTML sin estado embebido (posible renderizado JS o desafío bot).")
+    return True, parsed
 
 
 def scrape_ripley(
@@ -219,6 +282,9 @@ def scrape_ripley(
         if not result.deals and result.categories_scanned == 0:
             result.status = "blocked" if blocked_count > 0 else "partial"
             result.error_message = "Ripley bloqueó la consulta directa o no devolvió catálogo."
+        elif not result.deals:
+            result.status = "partial"
+            result.error_message = "Ripley devolvió HTML sin productos extraíbles (renderizado cliente / protección)."
         log(f"Finalizado: {len(result.deals)} ofertas calificadas ({result.status}).")
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         result.status = "error"

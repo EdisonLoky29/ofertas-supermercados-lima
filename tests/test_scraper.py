@@ -513,8 +513,8 @@ class SupermarketScraperTests(unittest.TestCase):
         self.assertFalse(saga_deals[1].is_official_seller)
 
         ripley_html = (
-            '<html><script>window.__PRELOADED_STATE__ = {"products": {"items": ['
-            '{"partNumber": "20001", "name": "Casaca Denim", "brand": "Index", '
+            '<html><script>window.__PRELOADED_STATE__ = {"catalog": {"products": ['
+            '{"partNumber": "20001", "name": "Casaca Denim; edición limitada", "brand": "Index", '
             '"url": "/casaca-denim-20001", "isMarketplaceProduct": false, '
             '"isAvailableForPickup": true, '
             '"prices": {"listPrice": 200.0, "offerPrice": 99.0}}'

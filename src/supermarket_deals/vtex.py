@@ -25,15 +25,16 @@ class VtexStoreConfig:
     store_type: str = "supermercado"  # "supermercado" | "tienda"
     official_seller_ids: tuple[str, ...] = ("1",)
     default_postal_code: str = "15001"  # Lima Metropolitana
+    enabled_by_default: bool = True
 
 
 VTEX_STORES: tuple[VtexStoreConfig, ...] = (
     VtexStoreConfig(name="Metro", base_url="https://www.metro.pe", store_type="supermercado"),
     VtexStoreConfig(name="Wong", base_url="https://www.wong.pe", store_type="supermercado"),
     VtexStoreConfig(name="Plaza Vea", base_url="https://www.plazavea.com.pe", store_type="supermercado"),
-    VtexStoreConfig(name="Vivanda", base_url="https://www.vivanda.com.pe", store_type="supermercado"),
+    VtexStoreConfig(name="Vivanda", base_url="https://www.vivanda.com.pe", store_type="supermercado", enabled_by_default=False),
     VtexStoreConfig(name="Makro", base_url="https://www.makro.plazavea.com.pe", store_type="supermercado"),
-    VtexStoreConfig(name="Flora & Fauna", base_url="https://www.florayfauna.pe", store_type="supermercado"),
+    VtexStoreConfig(name="Flora & Fauna", base_url="https://www.florayfauna.pe", store_type="supermercado", enabled_by_default=False),
     VtexStoreConfig(name="Vega", base_url="https://www.vega.pe", store_type="supermercado"),
     VtexStoreConfig(name="Oechsle", base_url="https://www.oechsle.pe", store_type="tienda"),
     VtexStoreConfig(name="Promart", base_url="https://www.promart.pe", store_type="tienda"),
@@ -473,18 +474,19 @@ def _simulate_single_deal(
     postal_code: str,
     timeout: float,
     coords: list[float] | None = None,
+    send_coords: bool = True,
 ) -> tuple[bool, str]:
     """Simulate a single SKU in checkout; return (endpoint_usable, outcome_reason)."""
     if not deal.sku_id:
         return True, "skip"
     client = HttpClient(timeout=timeout)
-    sim_url = f"{store.base_url}/api/checkout/pub/orderForms/simulation"
+    sim_url = f"{store.base_url}/api/checkout/pub/orderForms/simulation?sc=1"
     body: dict[str, Any] = {
         "items": [{"id": deal.sku_id, "quantity": 1, "seller": seller_id}],
         "country": "PER",
         "postalCode": postal_code,
     }
-    active_coords = coords or POSTAL_COORDINATES.get(postal_code)
+    active_coords = (coords or POSTAL_COORDINATES.get(postal_code)) if send_coords else None
     if active_coords:
         body["geoCoordinates"] = active_coords
 
@@ -724,6 +726,7 @@ def scrape_vtex_store(
             candidates = select_balanced_candidates(ranked, limit=verify_top_logistics, per_category=14)
             log(f"Verificando stock, precio real y recojo/delivery en {len(candidates)} candidatas (balanceado por categoría)...")
             first = candidates[0]
+            send_coords = True
             usable, reason = _simulate_single_deal(
                 store,
                 first,
@@ -731,7 +734,22 @@ def scrape_vtex_store(
                 active_postal,
                 timeout,
                 coords=active_coords,
+                send_coords=True,
             )
+            if usable and reason == "sin_stock_o_sla" and active_coords:
+                usable_no_geo, reason_no_geo = _simulate_single_deal(
+                    store,
+                    first,
+                    seller_by_key.get(first.unique_key, "1"),
+                    active_postal,
+                    timeout,
+                    coords=active_coords,
+                    send_coords=False,
+                )
+                if usable_no_geo and reason_no_geo in ("ok", "solo_delivery_pagado"):
+                    send_coords = False
+                    usable, reason = usable_no_geo, reason_no_geo
+
             stats[reason] = stats.get(reason, 0) + 1
             if usable:
                 simulation_supported = True
@@ -746,6 +764,7 @@ def scrape_vtex_store(
                                 active_postal,
                                 timeout,
                                 active_coords,
+                                send_coords,
                             )
                             for deal in candidates[1:]
                         ]
@@ -767,6 +786,11 @@ def scrape_vtex_store(
             ]
             verified_deals.sort(key=lambda d: (d.discount_pct, d.savings), reverse=True)
             result.deals = verified_deals
+            if not result.deals and stats.get("solo_delivery_pagado", 0) > 0:
+                result.error_message = (
+                    f"{stats['solo_delivery_pagado']} ofertas descartadas por solo tener delivery pagado "
+                    "(sin recojo en tienda ni envío gratis)."
+                )
         else:
             result.deals = [d for d in ranked if d.qualifies_fulfillment]
 
