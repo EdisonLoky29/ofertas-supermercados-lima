@@ -67,7 +67,7 @@ FALABELLA_STORES: tuple[FalabellaStoreConfig, ...] = (
         store_param="sodimac",
         url_prefix="/sodimac-pe",
         store_type="tienda",
-        official_tokens=("sodimac",),
+        official_tokens=("sodimac", "maestro"),
         search_terms=(
             ("Herramientas", "taladro"),
             ("Muebles", "escritorio"),
@@ -75,6 +75,9 @@ FALABELLA_STORES: tuple[FalabellaStoreConfig, ...] = (
             ("Iluminación", "lampara"),
             ("Baño y Cocina", "griferia"),
             ("Limpieza y Jardín", "manguera"),
+            ("Construcción", "cemento"),
+            ("Pinturas", "pintura"),
+            ("Pisos y Cerámicos", "porcelanato"),
         ),
     ),
 )

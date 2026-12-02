@@ -38,6 +38,7 @@ VTEX_STORES: tuple[VtexStoreConfig, ...] = (
     VtexStoreConfig(name="Vega", base_url="https://www.vega.pe", store_type="supermercado"),
     VtexStoreConfig(name="Oechsle", base_url="https://www.oechsle.pe", store_type="tienda"),
     VtexStoreConfig(name="Promart", base_url="https://www.promart.pe", store_type="tienda"),
+    VtexStoreConfig(name="Cassinelli", base_url="https://www.cassinelli.com", store_type="tienda"),
 )
 
 POSTAL_COORDINATES: dict[str, list[float]] = {
