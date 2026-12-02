@@ -72,8 +72,8 @@ def _collect_ripley_product_dicts(node: Any, found: list[dict[str, Any]]) -> Non
             _collect_ripley_product_dicts(elem, found)
     elif isinstance(node, dict):
         has_legacy = ("partNumber" in node or "uniqueID" in node) and isinstance(node.get("prices"), dict)
-        has_findability = ("code" in node or "parentProductID" in node) and (
-            "discountSalePrice" in node or "masterPriceNumber" in node or "oldPrice" in node
+        has_findability = ("sku" in node or "parentProductID" in node) and (
+            "priceNumber" in node or "masterPriceNumber" in node or "oldPrice" in node
         )
         if has_legacy or has_findability:
             found.append(node)
@@ -110,6 +110,7 @@ def parse_ripley_products_list(
             continue
 
         prices = item.get("prices") if isinstance(item.get("prices"), dict) else None
+        ripley_card_price = 0.0
         if prices is not None:
             list_price = _to_float(prices.get("listPrice"))
             sale_price = _to_float(
@@ -120,18 +121,15 @@ def parse_ripley_products_list(
             if prices.get("offerPrice") and _to_float(prices["offerPrice"]) > 0:
                 sale_price = _to_float(prices["offerPrice"])
         else:
-            list_price = _to_float(item.get("oldPrice") or item.get("masterPriceNumber"))
-            sale_price = _to_float(item.get("discountSalePrice") or item.get("masterPriceNumber"))
-            if list_price <= 0 and sale_price > 0 and item.get("discount"):
-                disc = _to_float(item.get("discount"))
-                if 0 < disc < 100:
-                    list_price = round(sale_price / (1.0 - disc / 100.0), 2)
+            list_price = _to_float(item.get("masterPriceNumber") or item.get("oldPrice"))
+            sale_price = _to_float(item.get("priceNumber") or item.get("price"))
+            ripley_card_price = _to_float(item.get("ripleyPriceNumber") or item.get("ripleyPrice"))
 
         discount_pct = compute_discount_pct(list_price, sale_price)
         if discount_pct < min_discount_pct:
             continue
 
-        part_number = str(item.get("partNumber") or item.get("code") or item.get("uniqueID") or "")
+        sku = str(item.get("sku") or item.get("partNumber") or item.get("parentProductID") or item.get("uniqueID") or "")
         name = str(item.get("name") or "").strip()
         if not name:
             continue
@@ -140,38 +138,55 @@ def parse_ripley_products_list(
         raw_url = str(item.get("url") or item.get("link") or "")
         if not raw_url and item.get("slug"):
             raw_url = f"/{str(item['slug']).lstrip('/')}"
-        if not raw_url and part_number:
-            raw_url = f"/search/{quote(part_number)}"
+        if not raw_url and sku:
+            raw_url = f"/search/{quote(sku)}"
         url = urljoin(RIPLEY_BASE_URL, raw_url) if raw_url else RIPLEY_BASE_URL
 
-        images = item.get("images")
-        raw_img = ""
-        if isinstance(images, list) and images:
-            first_img = images[0]
-            raw_img = str(first_img.get("url") if isinstance(first_img, dict) else first_img)
+        raw_img = str(item.get("primaryImage") or item.get("fullImage") or item.get("thumbnailImage") or "")
         if not raw_img:
-            raw_img = str(item.get("fullImage") or item.get("thumbnailImage") or "")
+            images = item.get("images")
+            if isinstance(images, list) and images:
+                first_img = images[0]
+                raw_img = str(first_img.get("url") if isinstance(first_img, dict) else first_img)
         if raw_img.startswith("//"):
             raw_img = f"https:{raw_img}"
 
-        is_marketplace = bool(item.get("isMarketplaceProduct") or item.get("isMarketplace"))
-        seller_name = str(
-            item.get("marketplaceName")
-            or item.get("sellerName")
-            or ("Marketplace" if is_marketplace else "Ripley")
+        seller_raw = str(item.get("seller") or item.get("marketplaceName") or item.get("sellerName") or "")
+        is_marketplace = bool(item.get("isMarketplaceProduct") or item.get("isMarketplace")) or (
+            bool(seller_raw) and "ripley" not in seller_raw.lower()
         )
+        seller_name = seller_raw or ("Marketplace" if is_marketplace else "Ripley")
         is_official = not is_marketplace or "ripley" in seller_name.lower()
+
+        badges_all: list[str] = []
+        for bkey in ("badgesTop", "badgesMiddle", "badgesBottom"):
+            for b in item.get(bkey) or []:
+                if isinstance(b, dict):
+                    badges_all.append(f"{b.get('tag', '')} {b.get('label', '')}".lower())
+        badges_text = " ".join(badges_all)
 
         has_pickup = item.get("isAvailableForPickup")
         if has_pickup is not None:
             has_pickup = bool(has_pickup)
+        elif "retiro" in badges_text or "recojo" in badges_text:
+            has_pickup = True
+
+        has_free_del: bool | None = True if ("envio_gratis" in badges_text or "envío gratis" in badges_text) else None
+
+        notes: list[str] = []
+        if has_free_del:
+            notes.append("Envío gratis")
+        if ripley_card_price > 0 and ripley_card_price < sale_price:
+            notes.append(f"Con T. Ripley: S/ {ripley_card_price:.2f}")
+        if not notes:
+            notes.append("1P Ripley (verificar recojo/envío en carrito)" if is_official else f"Marketplace ({seller_name})")
 
         deals.append(
             Deal(
                 store="Ripley",
                 store_type="tienda",
-                product_id=part_number,
-                sku_id=part_number,
+                product_id=sku,
+                sku_id=sku,
                 name=name,
                 brand=brand,
                 category=category_name,
@@ -184,9 +199,8 @@ def parse_ripley_products_list(
                 seller_name=seller_name,
                 is_official_seller=is_official,
                 pickup_available=has_pickup,
-                logistics_note="1P Ripley (verificar recojo en tienda en carrito)"
-                if is_official
-                else f"Marketplace ({seller_name})",
+                free_delivery=has_free_del,
+                logistics_note=" | ".join(notes),
             )
         )
     return deals
