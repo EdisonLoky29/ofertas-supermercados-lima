@@ -269,20 +269,33 @@ def _fetch_ripley_category(
         **DEFAULT_HEADERS,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     }
-    html_resp = client.get(html_url, params={"sort": "discount_desc"}, headers=html_headers)
-    if html_resp.status_code in (403, 429):
-        log(f"{category_name}: HTTP {html_resp.status_code} (protección anti-bot)")
-        return False, []
-    if html_resp.status_code != 200:
-        log(f"{category_name}: HTTP {html_resp.status_code}")
-        return False, []
+    collected: list[Deal] = []
+    for page in (1, 2):
+        html_resp = client.get(
+            html_url,
+            params={"sort": "discount_desc", "page": str(page)},
+            headers=html_headers,
+        )
+        if html_resp.status_code in (403, 429):
+            if page == 1:
+                log(f"{category_name}: HTTP {html_resp.status_code} (protección anti-bot)")
+                return False, []
+            break
+        if html_resp.status_code != 200:
+            if page == 1:
+                log(f"{category_name}: HTTP {html_resp.status_code}")
+                return False, []
+            break
 
-    parsed = parse_ripley_html(
-        html_resp.text, category_name=category_name, min_discount_pct=min_discount_pct
-    )
-    if not parsed and not re.search(r"__PRELOADED_STATE__|__NEXT_DATA__", html_resp.text):
-        log(f"{category_name}: HTML sin estado embebido (posible renderizado JS o desafío bot).")
-    return True, parsed
+        parsed = parse_ripley_html(
+            html_resp.text, category_name=category_name, min_discount_pct=min_discount_pct
+        )
+        if page == 1 and not parsed and not re.search(r"__PRELOADED_STATE__|__NEXT_DATA__", html_resp.text):
+            log(f"{category_name}: HTML sin estado embebido (posible renderizado JS o desafío bot).")
+        if not parsed:
+            break
+        collected.extend(parsed)
+    return True, collected
 
 
 def scrape_ripley(

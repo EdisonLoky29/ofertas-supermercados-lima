@@ -545,8 +545,8 @@ def _simulate_single_deal(
 
 def select_balanced_candidates(
     ranked: list[Deal],
-    limit: int = 300,
-    per_category: int = 12,
+    limit: int = 1500,
+    per_category: int = 100,
 ) -> list[Deal]:
     """Select top candidates round-robin across categories so groceries are not starved by bazar."""
     if limit <= 0 or not ranked:
@@ -583,9 +583,9 @@ def select_balanced_candidates(
 def scrape_vtex_store(
     store: VtexStoreConfig,
     min_discount_pct: float = 10.0,
-    max_pages_per_category: int = 1,
+    max_pages_per_category: int = 3,
     page_size: int = 50,
-    verify_top_logistics: int = 300,
+    verify_top_logistics: int = 1500,
     include_marketplace: bool = False,
     postal_code: str | None = None,
     pickup_query: str | None = None,
@@ -737,7 +737,7 @@ def scrape_vtex_store(
         simulation_supported = False
         stats: dict[str, int] = {}
         if verify_top_logistics > 0 and ranked:
-            candidates = select_balanced_candidates(ranked, limit=verify_top_logistics, per_category=14)
+            candidates = select_balanced_candidates(ranked, limit=verify_top_logistics, per_category=100)
             log(f"Verificando stock, precio real y recojo/delivery en {len(candidates)} candidatas (balanceado por categoría)...")
             first = candidates[0]
             send_coords = True
@@ -768,7 +768,7 @@ def scrape_vtex_store(
             if usable:
                 simulation_supported = True
                 if len(candidates) > 1:
-                    with ThreadPoolExecutor(max_workers=12) as sim_pool:
+                    with ThreadPoolExecutor(max_workers=20) as sim_pool:
                         futures = [
                             sim_pool.submit(
                                 _simulate_single_deal,

@@ -239,27 +239,39 @@ def _fetch_falabella_category(
     query: str,
     min_discount_pct: float,
     log: Callable[[str], None],
+    max_pages: int = 3,
 ) -> tuple[bool, list[Deal]]:
-    """Try Falabella browse JSON API first, then HTML __NEXT_DATA__."""
+    """Try Falabella browse JSON API across pages first, then HTML __NEXT_DATA__."""
     browse_url = f"{config.base_url}/s/browse/v1/listing/pe"
-    resp = client.get(
-        browse_url,
-        params={"Ntt": query, "page": "1", "isPLP": "1", "store": config.store_param},
-        headers=DEFAULT_HEADERS,
-    )
-    if resp.status_code == 200:
+    collected: list[Deal] = []
+    api_ok = False
+    for page in range(1, max_pages + 1):
+        resp = client.get(
+            browse_url,
+            params={"Ntt": query, "page": str(page), "isPLP": "1", "store": config.store_param},
+            headers=DEFAULT_HEADERS,
+        )
+        if resp.status_code != 200:
+            break
         try:
             data = resp.json()
             results = ((data.get("data") or {}).get("results")) or data.get("results") or []
-            if isinstance(results, list) and results:
-                return True, parse_falabella_results_list(
-                    results,
-                    category_name=category_name,
-                    config=config,
-                    min_discount_pct=min_discount_pct,
-                )
+            if not isinstance(results, list) or not results:
+                break
+            api_ok = True
+            page_deals = parse_falabella_results_list(
+                results,
+                category_name=category_name,
+                config=config,
+                min_discount_pct=min_discount_pct,
+            )
+            collected.extend(page_deals)
+            if not page_deals:
+                break
         except ValueError:
-            pass
+            break
+    if api_ok:
+        return True, collected
 
     html_url = f"{config.base_url}{config.url_prefix}/search"
     html_headers = {

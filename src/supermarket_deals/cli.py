@@ -44,8 +44,8 @@ def _matches_type(store_type: str, filter_mode: str) -> bool:
 
 def run_scrape(
     min_discount_pct: float = 10.0,
-    max_pages_per_category: int = 1,
-    verify_top_logistics: int = 300,
+    max_pages_per_category: int = 3,
+    verify_top_logistics: int = 1500,
     include_marketplace: bool = False,
     postal_code: str = "15001",
     pickup_query: str = "",
@@ -159,14 +159,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--pages",
         type=int,
-        default=1,
-        help="Páginas (de 50 productos) a consultar por categoría VTEX (default: 1).",
+        default=3,
+        help="Páginas (de 50 productos) a consultar por categoría VTEX (default: 3).",
     )
     parser.add_argument(
         "--verify-logistics",
         type=int,
-        default=300,
-        help="Cantidad de ofertas por tienda VTEX a verificar en tiempo real (balanceadas por categoría) (default: 300).",
+        default=1500,
+        help="Cantidad de ofertas por tienda VTEX a verificar en tiempo real (balanceadas por categoría) (default: 1500).",
     )
     parser.add_argument(
         "--postal-code",

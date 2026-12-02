@@ -1,53 +1,38 @@
-"""Print full keys/values of one Ripley findabilityProps product."""
+"""Test Promart simulation across sales channels sc=1..5 and without sc."""
 
 from __future__ import annotations
 
-import json
 import sys
-from html.parser import HTMLParser
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from supermarket_deals.http_client import DEFAULT_HEADERS, HttpClient  # noqa: E402
-
-
-class _ND(HTMLParser):
-    def __init__(self) -> None:
-        super().__init__()
-        self.cap = False
-        self.chunks: list[str] = []
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag.lower() == "script" and dict(attrs).get("id") == "__NEXT_DATA__":
-            self.cap = True
-
-    def handle_endtag(self, tag: str) -> None:
-        if tag.lower() == "script":
-            self.cap = False
-
-    def handle_data(self, data: str) -> None:
-        if self.cap:
-            self.chunks.append(data)
+from supermarket_deals.http_client import HttpClient  # noqa: E402
 
 
 def main() -> None:
-    client = HttpClient(timeout=12.0)
-    html_headers = {**DEFAULT_HEADERS, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8"}
-    r = client.get("https://simple.ripley.com.pe/search/celular?sort=discount_desc", headers=html_headers)
-    p = _ND()
-    p.feed(r.text)
-    data = json.loads("".join(p.chunks))
-    prods = data["props"]["pageProps"]["findabilityProps"]["data"]["products"]
-    print("Count:", len(prods))
-    for i, item in enumerate(prods[:2]):
-        print(f"\n--- Product {i} ---")
-        for k in sorted(item.keys()):
-            v = item[k]
-            s = repr(v)
-            if len(s) > 120:
-                s = s[:120] + "..."
-            print(f"  {k}: {s}")
+    client = HttpClient(timeout=10.0)
+    rex_coords = [-77.0619011, -12.0089445]
+    body = {
+        "items": [{"id": "162136", "quantity": 1, "seller": "1"}],
+        "country": "PER",
+        "postalCode": "150135",
+        "geoCoordinates": rex_coords,
+    }
+    for sc in ("", "1", "2", "3", "4", "5"):
+        url = "https://www.promart.pe/api/checkout/pub/orderForms/simulation" + (f"?sc={sc}" if sc else "")
+        r = client.post_json(url, body)
+        if r.status_code == 200:
+            d = r.json()
+            si = (d.get("items") or [{}])[0]
+            slas = [
+                (x.get("id"), x.get("deliveryChannel"), x.get("price"), (x.get("pickupStoreInfo") or {}).get("friendlyName"))
+                for inf in (d.get("logisticsInfo") or [])
+                for x in (inf.get("slas") or [])
+            ]
+            print(f"sc={sc or 'none'}: avail={si.get('availability')} price={si.get('price')} slas={slas[:4]}")
+        else:
+            print(f"sc={sc or 'none'}: HTTP {r.status_code}")
 
 
 if __name__ == "__main__":

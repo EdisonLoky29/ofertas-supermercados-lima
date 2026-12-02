@@ -435,6 +435,10 @@ def build_html_report(
     </section>
 
     <main id="dealsGrid" class="deals-grid"></main>
+    <div id="loadMoreWrap" style="text-align:center;margin-top:20px;display:none;">
+      <button id="loadMoreBtn" style="background:var(--card);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:10px 20px;font-size:0.95rem;cursor:pointer;">Mostrar más ofertas</button>
+      <button id="showAllBtn" style="background:transparent;color:var(--link);border:1px solid var(--border);border-radius:8px;padding:10px 16px;font-size:0.95rem;cursor:pointer;margin-left:8px;">Mostrar todas</button>
+    </div>
   </div>
 
   <script>
@@ -455,6 +459,10 @@ def build_html_report(
     const foodOnly = document.getElementById('foodOnly');
     const verifiedOnly = document.getElementById('verifiedOnly');
     const countLabel = document.getElementById('countLabel');
+    const loadMoreWrap = document.getElementById('loadMoreWrap');
+    const loadMoreBtn = document.getElementById('loadMoreBtn');
+    const showAllBtn = document.getElementById('showAllBtn');
+    let displayLimit = 300;
 
     function esc(s) {{
       return String(s ?? '').replace(/[&<>"']/g, c => ({{
@@ -526,8 +534,10 @@ def build_html_report(
         return b.discount_pct - a.discount_pct || b.savings - a.savings;
       }});
 
-      countLabel.textContent = `Mostrando ${{filtered.length}} de ${{DEALS.length}} ofertas`;
-      dealsGrid.innerHTML = filtered.map(d => `
+      const shown = filtered.slice(0, displayLimit);
+      countLabel.textContent = `Mostrando ${{shown.length}} de ${{filtered.length}} ofertas (total extraídas: ${{DEALS.length}})`;
+      loadMoreWrap.style.display = filtered.length > displayLimit ? 'block' : 'none';
+      dealsGrid.innerHTML = shown.map(d => `
         <article class="deal-card">
           <div>
             <div class="deal-top">
@@ -556,7 +566,9 @@ def build_html_report(
     }}
 
     [searchInput, storeTypeFilter, storeFilter, categoryFilter, minDiscFilter, sortBy, fulfillmentFilter, verdictFilter, foodOnly, verifiedOnly]
-      .forEach(el => el.addEventListener('input', render));
+      .forEach(el => el.addEventListener('input', () => {{ displayLimit = 300; render(); }}));
+    loadMoreBtn.addEventListener('click', () => {{ displayLimit += 300; render(); }});
+    showAllBtn.addEventListener('click', () => {{ displayLimit = 999999; render(); }});
     render();
   </script>
 </body>
