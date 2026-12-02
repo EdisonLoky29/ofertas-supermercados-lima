@@ -315,7 +315,7 @@ def build_html_report(
       align-items: center;
       margin-bottom: 18px;
     }}
-    input, select {{
+    input, select, .multi-btn {{
       background: var(--bg);
       color: var(--text);
       border: 1px solid var(--border);
@@ -324,6 +324,58 @@ def build_html_report(
       font-size: 0.92rem;
     }}
     input[type="search"] {{ flex: 1 1 240px; }}
+    .multi-select {{ position: relative; display: inline-block; }}
+    .multi-btn {{
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      white-space: nowrap;
+    }}
+    .multi-btn.active {{ border-color: var(--link); color: var(--link); }}
+    .multi-menu {{
+      position: absolute;
+      top: calc(100% + 4px);
+      left: 0;
+      z-index: 50;
+      min-width: 240px;
+      max-width: 320px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.45);
+      display: none;
+    }}
+    .multi-menu.open {{ display: block; }}
+    .multi-search {{ width: 100%; margin-bottom: 6px; padding: 6px 8px; font-size: 0.85rem; }}
+    .multi-head {{
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }}
+    .multi-clear {{
+      background: transparent;
+      border: none;
+      color: var(--link);
+      cursor: pointer;
+      font-size: 0.78rem;
+      padding: 0;
+    }}
+    .multi-list {{ max-height: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }}
+    .multi-opt {{
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.86rem;
+      padding: 4px 6px;
+      border-radius: 6px;
+      cursor: pointer;
+    }}
+    .multi-opt:hover {{ background: rgba(148, 163, 184, 0.12); }}
     .deals-grid {{
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
@@ -405,8 +457,8 @@ def build_html_report(
         <option value="restaurante">🍔 Solo Comida rápida / Restaurantes</option>
         <option value="tienda">🏬 Solo Tiendas por dpto. / Hogar</option>
       </select>
-      <select id="storeFilter"><option value="">Todas las tiendas</option></select>
-      <select id="categoryFilter"><option value="">Todas las categorías</option></select>
+      <div id="storeFilterWrap" class="multi-select"></div>
+      <div id="categoryFilterWrap" class="multi-select"></div>
       <select id="minDiscFilter">
         <option value="10">10%+ desc.</option>
         <option value="20">20%+ desc.</option>
@@ -454,8 +506,8 @@ def build_html_report(
     const statusGrid = document.getElementById('statusGrid');
     const dealsGrid = document.getElementById('dealsGrid');
     const storeTypeFilter = document.getElementById('storeTypeFilter');
-    const storeFilter = document.getElementById('storeFilter');
-    const categoryFilter = document.getElementById('categoryFilter');
+    const storeFilterWrap = document.getElementById('storeFilterWrap');
+    const categoryFilterWrap = document.getElementById('categoryFilterWrap');
     const searchInput = document.getElementById('searchInput');
     const minDiscFilter = document.getElementById('minDiscFilter');
     const sortBy = document.getElementById('sortBy');
@@ -488,23 +540,113 @@ def build_html_report(
       statusGrid.appendChild(card);
     }});
 
-    [...new Set(DEALS.map(d => d.store))].sort().forEach(st => {{
-      const opt = document.createElement('option');
-      opt.value = st; opt.textContent = st;
-      storeFilter.appendChild(opt);
+    function createMultiSelect(container, options, allLabel, pluralNoun, onChange) {{
+      const selected = new Set();
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'multi-btn';
+      const menu = document.createElement('div');
+      menu.className = 'multi-menu';
+
+      const search = document.createElement('input');
+      search.type = 'search';
+      search.className = 'multi-search';
+      search.placeholder = 'Filtrar...';
+
+      const head = document.createElement('div');
+      head.className = 'multi-head';
+      const countSpan = document.createElement('span');
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'multi-clear';
+      clearBtn.textContent = 'Limpiar';
+      head.append(countSpan, clearBtn);
+
+      const list = document.createElement('div');
+      list.className = 'multi-list';
+
+      const checkboxes = [];
+      options.forEach(val => {{
+        const lbl = document.createElement('label');
+        lbl.className = 'multi-opt';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.value = val;
+        const txt = document.createElement('span');
+        txt.textContent = val;
+        lbl.append(cb, txt);
+        list.appendChild(lbl);
+        checkboxes.push({{ cb, lbl, val: val.toLowerCase() }});
+      }});
+
+      function updateLabel() {{
+        const n = selected.size;
+        countSpan.textContent = n === 0 ? 'Todas' : `${{n}} sel.`;
+        btn.classList.toggle('active', n > 0);
+        if (n === 0) {{
+          btn.textContent = `${{allLabel}} ▾`;
+        }} else if (n === 1) {{
+          btn.textContent = `${{[...selected][0]}} ▾`;
+        }} else {{
+          const joined = [...selected].join(', ');
+          btn.textContent = joined.length <= 24 ? `${{joined}} ▾` : `${{n}} ${{pluralNoun}} ▾`;
+        }}
+      }}
+
+      list.addEventListener('change', e => {{
+        if (e.target && e.target.type === 'checkbox') {{
+          if (e.target.checked) selected.add(e.target.value);
+          else selected.delete(e.target.value);
+          updateLabel();
+          onChange();
+        }}
+      }});
+
+      clearBtn.addEventListener('click', () => {{
+        selected.clear();
+        checkboxes.forEach(x => {{ x.cb.checked = false; }});
+        updateLabel();
+        onChange();
+      }});
+
+      search.addEventListener('input', () => {{
+        const term = search.value.trim().toLowerCase();
+        checkboxes.forEach(x => {{
+          x.lbl.style.display = (!term || x.val.includes(term)) ? 'flex' : 'none';
+        }});
+      }});
+
+      btn.addEventListener('click', e => {{
+        e.stopPropagation();
+        const isOpen = menu.classList.contains('open');
+        document.querySelectorAll('.multi-menu.open').forEach(m => m.classList.remove('open'));
+        if (!isOpen) {{
+          menu.classList.add('open');
+          search.focus();
+        }}
+      }});
+      menu.addEventListener('click', e => e.stopPropagation());
+
+      menu.append(search, head, list);
+      container.append(btn, menu);
+      updateLabel();
+      return {{ getSelected: () => selected }};
+    }}
+
+    document.addEventListener('click', () => {{
+      document.querySelectorAll('.multi-menu.open').forEach(m => m.classList.remove('open'));
     }});
 
-    [...new Set(DEALS.map(d => d.category))].sort().forEach(cat => {{
-      const opt = document.createElement('option');
-      opt.value = cat; opt.textContent = cat;
-      categoryFilter.appendChild(opt);
-    }});
+    const storeOptions = [...new Set(DEALS.map(d => d.store))].sort();
+    const catOptions = [...new Set(DEALS.map(d => d.category))].sort();
+    const storeMulti = createMultiSelect(storeFilterWrap, storeOptions, 'Todas las tiendas', 'tiendas', () => {{ displayLimit = 300; render(); }});
+    const categoryMulti = createMultiSelect(categoryFilterWrap, catOptions, 'Todas las categorías', 'categorías', () => {{ displayLimit = 300; render(); }});
 
     function render() {{
       const q = searchInput.value.trim().toLowerCase();
       const sType = storeTypeFilter.value;
-      const st = storeFilter.value;
-      const cat = categoryFilter.value;
+      const selectedStores = storeMulti.getSelected();
+      const selectedCats = categoryMulti.getSelected();
       const minD = Number(minDiscFilter.value || 0);
       const fFilter = fulfillmentFilter.value;
       const vFilter = verdictFilter.value;
@@ -514,8 +656,8 @@ def build_html_report(
       let filtered = DEALS.filter(d => {{
         if (sType && (d.store_type || 'supermercado') !== sType) return false;
         if (fFilter && (d.fulfillment_type || 'gratis') !== fFilter) return false;
-        if (st && d.store !== st) return false;
-        if (cat && d.category !== cat) return false;
+        if (selectedStores.size > 0 && !selectedStores.has(d.store)) return false;
+        if (selectedCats.size > 0 && !selectedCats.has(d.category)) return false;
         if (d.discount_pct < minD) return false;
         if (vFilter === 'recomendado' && d.value_verdict !== 'recomendado') return false;
         if (vFilter === 'no_inflado' && d.value_verdict === 'revisar') return false;
@@ -570,7 +712,7 @@ def build_html_report(
       `).join('');
     }}
 
-    [searchInput, storeTypeFilter, storeFilter, categoryFilter, minDiscFilter, sortBy, fulfillmentFilter, verdictFilter, foodOnly, verifiedOnly]
+    [searchInput, storeTypeFilter, minDiscFilter, sortBy, fulfillmentFilter, verdictFilter, foodOnly, verifiedOnly]
       .forEach(el => el.addEventListener('input', () => {{ displayLimit = 300; render(); }}));
     loadMoreBtn.addEventListener('click', () => {{ displayLimit += 300; render(); }});
     showAllBtn.addEventListener('click', () => {{ displayLimit = 999999; render(); }});

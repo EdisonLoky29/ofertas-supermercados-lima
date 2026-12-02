@@ -593,6 +593,9 @@ class SupermarketScraperTests(unittest.TestCase):
             html_txt = paths["html"].read_text(encoding="utf-8")
             md_txt = paths["markdown"].read_text(encoding="utf-8")
             self.assertIn("fulfillmentFilter", html_txt)
+            self.assertIn("storeFilterWrap", html_txt)
+            self.assertIn("categoryFilterWrap", html_txt)
+            self.assertIn("createMultiSelect", html_txt)
             self.assertIn("Solo Delivery pagado (1)", html_txt)
             self.assertIn("Ofertas solo con delivery pagado (separadas: 1)", md_txt)
 
