@@ -40,9 +40,13 @@ _GTM_RE = re.compile(
     r'<script[^>]*id="gtm-plp-product-data"[^>]*>(.*?)</script>',
     re.DOTALL | re.IGNORECASE,
 )
-_CARD_RE = re.compile(
-    r'<li[^>]*class="[^"]*product-item[^"]*"[^>]*>(.*?)</li>',
-    re.DOTALL | re.IGNORECASE,
+_CARD_SPLIT_RE = re.compile(
+    r'(?=<div[^>]*class="[^"]*product-item-info[^"]*")',
+    re.IGNORECASE,
+)
+_TOCART_SKU_RE = re.compile(
+    r'data-product-sku="([^"]+)"',
+    re.IGNORECASE,
 )
 _LINK_RE = re.compile(
     r'<a[^>]*href="([^"]+)"[^>]*class="[^"]*product-item-link[^"]*"[^>]*>(.*?)</a>',
@@ -58,14 +62,26 @@ _IMG_RE = re.compile(
 )
 
 
-def _extract_card_assets(html_doc: str) -> dict[str, tuple[str, str]]:
-    """Map normalized product name -> (url, image_url) from Magento product cards."""
+def _extract_card_data(html_doc: str) -> tuple[set[str], dict[str, tuple[str, str]]]:
+    """Extract purchasable SKUs (with `tocart-form`) and map sku/title -> (url, image_url)."""
+    purchasable_skus: set[str] = set()
     assets: dict[str, tuple[str, str]] = {}
-    for card_match in _CARD_RE.finditer(html_doc):
-        card_html = card_match.group(1)
-        link_m = _LINK_RE.search(card_html)
-        photo_m = _PHOTO_LINK_RE.search(card_html)
-        img_m = _IMG_RE.search(card_html)
+
+    for block in _CARD_SPLIT_RE.split(html_doc):
+        if 'class="product-item-info' not in block and "product-item-info" not in block[:120]:
+            continue
+        sku_m = _TOCART_SKU_RE.search(block)
+        if not sku_m:
+            continue
+
+        sku = html.unescape(sku_m.group(1).strip())
+        if not sku:
+            continue
+        purchasable_skus.add(sku)
+
+        link_m = _LINK_RE.search(block)
+        photo_m = _PHOTO_LINK_RE.search(block)
+        img_m = _IMG_RE.search(block)
         url = ""
         title = ""
         if link_m:
@@ -74,9 +90,11 @@ def _extract_card_assets(html_doc: str) -> dict[str, tuple[str, str]]:
         if not url and photo_m:
             url = html.unescape(photo_m.group(1).strip())
         img_url = html.unescape(img_m.group(1).strip()) if img_m else ""
-        if title and url:
-            assets[title.lower()] = (url, img_url)
-    return assets
+        if url:
+            assets[sku] = (url, img_url)
+            if title:
+                assets[title.lower()] = (url, img_url)
+    return purchasable_skus, assets
 
 
 def parse_ngr_html(
@@ -95,12 +113,16 @@ def parse_ngr_html(
     if not isinstance(items, list):
         return []
 
-    card_assets = _extract_card_assets(html_doc)
+    purchasable_skus, card_assets = _extract_card_data(html_doc)
     deals: list[Deal] = []
 
     for item in items:
         if not isinstance(item, dict):
             continue
+        sku = str(item.get("id") or "").strip()
+        if not sku or sku not in purchasable_skus:
+            continue
+
         sale_price = float(item.get("price") or 0)
         list_price = float(item.get("price_regular") or 0)
         discount_pct = compute_discount_pct(list_price, sale_price)
@@ -111,7 +133,6 @@ def parse_ngr_html(
         if not name:
             continue
 
-        sku = str(item.get("id") or name)
         brand = str(item.get("brand") or config.name).strip()
 
         cat_label = "Promociones"
@@ -126,7 +147,7 @@ def parse_ngr_html(
         elif isinstance(raw_cats, list) and raw_cats:
             cat_label = str(raw_cats[-1]).strip()
 
-        url, image_url = card_assets.get(name.lower(), ("", ""))
+        url, image_url = card_assets.get(sku) or card_assets.get(name.lower(), ("", ""))
         if not url:
             url = urljoin(config.base_url, f"/catalogsearch/result/?q={quote(name)}")
 
@@ -147,6 +168,8 @@ def parse_ngr_html(
                 image_url=image_url,
                 seller_name=config.name,
                 is_official_seller=True,
+                availability_verified=True,
+                is_available=True,
                 pickup_available=True,
                 fulfillment_type="gratis",
                 logistics_note="Recojo en tienda gratis / Delivery según zona",

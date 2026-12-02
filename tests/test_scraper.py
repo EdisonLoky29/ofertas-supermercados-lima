@@ -602,17 +602,24 @@ class SupermarketScraperTests(unittest.TestCase):
             '<html>'
             '<script id="gtm-plp-product-data" type="application/json">'
             '[{"id":"2146","name":"Locura Popeyes","price":19.9,"price_regular":34.9,'
+            '"brand":"Popeyes","categories":"[\\"Menú\\",\\"Promociones\\"]"},'
+            '{"id":"2147","name":"Promo Agotada","price":15.0,"price_regular":30.0,'
             '"brand":"Popeyes","categories":"[\\"Menú\\",\\"Promociones\\"]"}]'
             '</script>'
             '<ul><li class="item product product-item">'
+            '<div class="product-item-info" id="product-item-info_1">'
             '<a href="https://www.popeyes.com.pe/locura-popeyes" class="product-item-link">Locura Popeyes</a>'
             '<img class="product-image-photo" src="https://www.popeyes.com.pe/img.jpg" />'
+            '<form class="tocart-form" data-product-sku="2146"></form>'
+            '</div>'
             '</li></ul></html>'
         )
         deals = parse_ngr_html(html_doc, config=popeyes_cfg, min_discount_pct=10.0)
         self.assertEqual(len(deals), 1)
+        self.assertEqual(deals[0].sku_id, "2146")
         self.assertEqual(deals[0].store, "Popeyes")
         self.assertEqual(deals[0].store_type, "restaurante")
+        self.assertTrue(deals[0].availability_verified)
         self.assertEqual(deals[0].discount_pct, 42.98)
         self.assertEqual(deals[0].url, "https://www.popeyes.com.pe/locura-popeyes")
         self.assertEqual(deals[0].image_url, "https://www.popeyes.com.pe/img.jpg")
