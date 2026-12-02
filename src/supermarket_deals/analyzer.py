@@ -206,6 +206,8 @@ def _check_inflated_heuristics(deal: Deal, unit_val: float | None, unit_kind: st
                 warnings.append(f"Caro por litro (S/ {unit_val:.2f}/L)")
     if "ropero" in name_n and "abarrote" in cat_n:
         warnings.append("Categoría mal etiquetada (no es alimento)")
+    if deal.store_type == "supermercado" and deal.discount_pct >= 80 and deal.list_price >= 70 and deal.sale_price <= 20:
+        warnings.append(f"Precio base atípico para supermercado (S/ {deal.list_price:.0f})")
     return warnings
 
 
@@ -245,14 +247,14 @@ def analyze_deals(
                     f"Mejor precio vs {cheapest_other.store} (S/ {cheapest_other.sale_price:.2f})"
                 )
 
-        # Price history check
+        # Price history check (hourly runs: only flag as permanent if unchanged across ~5+ days)
         hist = history.get(deal.unique_key) or {}
         runs = int(hist.get("runs") or 1)
         streak = int(hist.get("same_price_streak") or 1)
         min_seen = float(hist.get("min_sale") or deal.sale_price)
         if runs >= 2 and deal.sale_price < min_seen:
             positives.append("Mínimo histórico registrado")
-        elif streak >= 6:
+        elif streak >= 120:
             warnings.append(f"Precio sin cambios en {streak} corridas (posible oferta fija)")
 
         # Positive unit-value signals
