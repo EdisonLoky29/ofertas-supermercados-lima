@@ -533,6 +533,20 @@ class SupermarketScraperTests(unittest.TestCase):
         )
         self.assertEqual(out_of_stock_ripley, [])
 
+        ripley_next_html = (
+            '<html><script id="__NEXT_DATA__" type="application/json">'
+            '{"props":{"pageProps":{"findabilityProps":{"data":{"products":['
+            '{"code":"20004123","name":"CELULAR SAMSUNG GALAXY A57 5G 256GB","brand":"SAMSUNG",'
+            '"oldPrice":1999,"discountSalePrice":1499,"discount":25,"inStock":true,'
+            '"images":["//home.ripley.com.pe/img.jpg"]}'
+            ']}}}}}</script></html>'
+        )
+        ripley_next = parse_ripley_html(ripley_next_html, category_name="Tecnología", min_discount_pct=10.0)
+        self.assertEqual(len(ripley_next), 1)
+        self.assertEqual(ripley_next[0].brand, "SAMSUNG")
+        self.assertEqual(ripley_next[0].discount_pct, 25.01)
+        self.assertTrue(ripley_next[0].image_url.startswith("https://"))
+
     def test_paid_delivery_separated_from_free_pickup_in_reports(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)

@@ -795,6 +795,8 @@ def scrape_vtex_store(
             result.deals = verified_deals
             if gratis_count == 0 and paid_count > 0:
                 result.error_message = f"{paid_count} ofertas solo con delivery pagado (ver filtro 'Solo Delivery pagado')."
+            elif not verified_deals and stats.get("sin_stock_o_sla", 0) > 0:
+                result.error_message = "Sin stock o cobertura de entrega/recojo disponible en tu zona."
         else:
             result.deals = [d for d in ranked if d.qualifies_fulfillment]
 

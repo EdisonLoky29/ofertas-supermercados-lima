@@ -66,17 +66,34 @@ def _extract_balanced_json(html_doc: str, marker: str) -> Any | None:
 
 
 def _collect_ripley_product_dicts(node: Any, found: list[dict[str, Any]]) -> None:
-    """Recursively locate Ripley product dicts containing partNumber/uniqueID and prices."""
+    """Recursively locate Ripley product dicts (legacy partNumber+prices or findabilityProps)."""
     if isinstance(node, list):
         for elem in node:
             _collect_ripley_product_dicts(elem, found)
     elif isinstance(node, dict):
-        if ("partNumber" in node or "uniqueID" in node) and isinstance(node.get("prices"), dict):
+        has_legacy = ("partNumber" in node or "uniqueID" in node) and isinstance(node.get("prices"), dict)
+        has_findability = ("code" in node or "parentProductID" in node) and (
+            "discountSalePrice" in node or "masterPriceNumber" in node or "oldPrice" in node
+        )
+        if has_legacy or has_findability:
             found.append(node)
             return
         for val in node.values():
             if isinstance(val, (dict, list)):
                 _collect_ripley_product_dicts(val, found)
+
+
+def _to_float(value: Any) -> float:
+    """Parse numeric or 'S/ 1,299.00' price strings safely."""
+    if isinstance(value, (int, float)):
+        return float(value)
+    if not isinstance(value, str):
+        return 0.0
+    cleaned = re.sub(r"[^\d.,]", "", value).replace(",", "")
+    try:
+        return float(cleaned) if cleaned else 0.0
+    except ValueError:
+        return 0.0
 
 
 def parse_ripley_products_list(
@@ -89,40 +106,60 @@ def parse_ripley_products_list(
     for item in products:
         if not isinstance(item, dict):
             continue
-        if item.get("isOutOfStock") is True:
+        if item.get("isOutOfStock") is True or item.get("inStock") is False:
             continue
 
-        prices = item.get("prices") or {}
-        if not isinstance(prices, dict):
-            continue
-        list_price = float(prices.get("listPrice") or 0)
-        sale_price = float(
-            prices.get("offerPrice")
-            or prices.get("cardPrice")
-            or prices.get("discountPrice")
-            or 0
-        )
-        if prices.get("offerPrice") and float(prices["offerPrice"]) > 0:
-            sale_price = float(prices["offerPrice"])
+        prices = item.get("prices") if isinstance(item.get("prices"), dict) else None
+        if prices is not None:
+            list_price = _to_float(prices.get("listPrice"))
+            sale_price = _to_float(
+                prices.get("offerPrice")
+                or prices.get("cardPrice")
+                or prices.get("discountPrice")
+            )
+            if prices.get("offerPrice") and _to_float(prices["offerPrice"]) > 0:
+                sale_price = _to_float(prices["offerPrice"])
+        else:
+            list_price = _to_float(item.get("oldPrice") or item.get("masterPriceNumber"))
+            sale_price = _to_float(item.get("discountSalePrice") or item.get("masterPriceNumber"))
+            if list_price <= 0 and sale_price > 0 and item.get("discount"):
+                disc = _to_float(item.get("discount"))
+                if 0 < disc < 100:
+                    list_price = round(sale_price / (1.0 - disc / 100.0), 2)
 
         discount_pct = compute_discount_pct(list_price, sale_price)
         if discount_pct < min_discount_pct:
             continue
 
-        part_number = str(item.get("partNumber") or item.get("uniqueID") or "")
+        part_number = str(item.get("partNumber") or item.get("code") or item.get("uniqueID") or "")
         name = str(item.get("name") or "").strip()
         if not name:
             continue
 
         brand = str(item.get("brand") or "").strip()
-        raw_url = str(item.get("url") or "")
+        raw_url = str(item.get("url") or item.get("link") or "")
+        if not raw_url and item.get("slug"):
+            raw_url = f"/{str(item['slug']).lstrip('/')}"
+        if not raw_url and part_number:
+            raw_url = f"/search/{quote(part_number)}"
         url = urljoin(RIPLEY_BASE_URL, raw_url) if raw_url else RIPLEY_BASE_URL
-        raw_img = str(item.get("fullImage") or item.get("thumbnailImage") or "")
+
+        images = item.get("images")
+        raw_img = ""
+        if isinstance(images, list) and images:
+            first_img = images[0]
+            raw_img = str(first_img.get("url") if isinstance(first_img, dict) else first_img)
+        if not raw_img:
+            raw_img = str(item.get("fullImage") or item.get("thumbnailImage") or "")
         if raw_img.startswith("//"):
             raw_img = f"https:{raw_img}"
 
-        is_marketplace = bool(item.get("isMarketplaceProduct"))
-        seller_name = str(item.get("marketplaceName") or ("Marketplace" if is_marketplace else "Ripley"))
+        is_marketplace = bool(item.get("isMarketplaceProduct") or item.get("isMarketplace"))
+        seller_name = str(
+            item.get("marketplaceName")
+            or item.get("sellerName")
+            or ("Marketplace" if is_marketplace else "Ripley")
+        )
         is_official = not is_marketplace or "ripley" in seller_name.lower()
 
         has_pickup = item.get("isAvailableForPickup")
