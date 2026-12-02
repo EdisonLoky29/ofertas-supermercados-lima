@@ -777,20 +777,23 @@ def scrape_vtex_store(
                 log(f"Simulación de checkout no disponible ({reason}); manteniendo clasificación 1P.")
 
         if simulation_supported:
-            verified_deals = [
-                d
-                for d in ranked
-                if d.availability_verified
-                and d.qualifies_fulfillment
-                and d.discount_pct >= min_discount_pct
-            ]
+            verified_deals: list[Deal] = []
+            gratis_count = 0
+            paid_count = 0
+            for d in ranked:
+                if not d.availability_verified or not d.is_available or d.discount_pct < min_discount_pct:
+                    continue
+                if d.qualifies_fulfillment:
+                    d.fulfillment_type = "gratis"
+                    gratis_count += 1
+                else:
+                    d.fulfillment_type = "delivery_pagado"
+                    paid_count += 1
+                verified_deals.append(d)
             verified_deals.sort(key=lambda d: (d.discount_pct, d.savings), reverse=True)
             result.deals = verified_deals
-            if not result.deals and stats.get("solo_delivery_pagado", 0) > 0:
-                result.error_message = (
-                    f"{stats['solo_delivery_pagado']} ofertas descartadas por solo tener delivery pagado "
-                    "(sin recojo en tienda ni envío gratis)."
-                )
+            if gratis_count == 0 and paid_count > 0:
+                result.error_message = f"{paid_count} ofertas solo con delivery pagado (ver filtro 'Solo Delivery pagado')."
         else:
             result.deals = [d for d in ranked if d.qualifies_fulfillment]
 

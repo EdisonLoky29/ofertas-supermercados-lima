@@ -533,6 +533,49 @@ class SupermarketScraperTests(unittest.TestCase):
         )
         self.assertEqual(out_of_stock_ripley, [])
 
+    def test_paid_delivery_separated_from_free_pickup_in_reports(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            free_deal = Deal(
+                store="Metro",
+                product_id="M1",
+                sku_id="M1",
+                name="Arroz 5kg",
+                brand="Costeño",
+                category="Abarrotes",
+                list_price=25.0,
+                sale_price=15.0,
+                discount_pct=40.0,
+                savings=10.0,
+                url="https://metro.pe/m1",
+                fulfillment_type="gratis",
+                pickup_available=True,
+                logistics_note="Recojo (Metro)",
+            )
+            paid_deal = Deal(
+                store="Vega",
+                product_id="V1",
+                sku_id="V1",
+                name="Aceite Vega 1L",
+                brand="Vega",
+                category="Abarrotes",
+                list_price=12.0,
+                sale_price=8.0,
+                discount_pct=33.3,
+                savings=4.0,
+                url="https://vega.pe/v1",
+                fulfillment_type="delivery_pagado",
+                pickup_available=False,
+                free_delivery=False,
+                logistics_note="Delivery desde S/ 7.00",
+            )
+            paths = write_reports([free_deal, paid_deal], [], out, min_discount_pct=10.0)
+            html_txt = paths["html"].read_text(encoding="utf-8")
+            md_txt = paths["markdown"].read_text(encoding="utf-8")
+            self.assertIn("fulfillmentFilter", html_txt)
+            self.assertIn("Solo Delivery pagado (1)", html_txt)
+            self.assertIn("Ofertas solo con delivery pagado (separadas: 1)", md_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

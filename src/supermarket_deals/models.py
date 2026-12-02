@@ -35,6 +35,7 @@ class Deal:
     unit_price_label: str = ""
     value_verdict: str = "normal"  # "recomendado", "normal", "revisar"
     value_reason: str = ""
+    fulfillment_type: str = "gratis"  # "gratis" | "delivery_pagado"
     is_new_deal: bool = False
     price_dropped: bool = False
 

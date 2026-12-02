@@ -115,16 +115,19 @@ def build_markdown_report(
     max_rows: int = 80,
 ) -> str:
     """Render a concise Markdown summary of top deals and store statuses."""
-    recommended_count = sum(1 for d in deals if d.value_verdict == "recomendado")
-    flagged_count = sum(1 for d in deals if d.value_verdict == "revisar")
+    free_deals = [d for d in deals if d.fulfillment_type != "delivery_pagado"]
+    paid_deals = [d for d in deals if d.fulfillment_type == "delivery_pagado"]
+    recommended_count = sum(1 for d in free_deals if d.value_verdict == "recomendado")
+    flagged_count = sum(1 for d in free_deals if d.value_verdict == "revisar")
     lines = [
         f"# Mejores Ofertas en Supermercados (Lima Metropolitana)",
         "",
         f"- **Actualizado:** {generated_at.strftime('%Y-%m-%d %H:%M:%S %Z')}",
-        f"- **Filtro:** Descuento >= {min_discount_pct:.0f}% | Recojo en tienda o delivery gratuito (tiendas 1P / SLA verificado)",
-        f"- **Total de ofertas calificadas:** {len(deals)} (`{recommended_count}` ✅ Vale la pena · `{flagged_count}` ⚠️ Posible precio inflado/revisar)",
+        f"- **Filtro principal:** Descuento >= {min_discount_pct:.0f}% | Recojo en tienda o delivery gratuito (tiendas 1P / SLA verificado)",
+        f"- **Ofertas con recojo/envío gratis:** {len(free_deals)} (`{recommended_count}` ✅ Vale la pena · `{flagged_count}` ⚠️ Posible precio inflado/revisar)",
+        f"- **Ofertas solo con delivery pagado (separadas):** {len(paid_deals)}",
         "",
-        "## Estado por supermercado",
+        "## Estado por tienda",
         "",
         "| Tienda | Tipo | Estado | Categorías | Ofertas | Detalle |",
         "| --- | --- | --- | ---: | ---: | --- |",
@@ -138,7 +141,7 @@ def build_markdown_report(
         )
 
     lines.extend(["", "## Top Compras Reales Recomendadas (sin precios inflados)", ""])
-    best_real = [d for d in deals if d.value_verdict == "recomendado"]
+    best_real = [d for d in free_deals if d.value_verdict == "recomendado"]
     if not best_real:
         lines.append("_No se detectaron ofertas recomendadas con los criterios actuales._")
     else:
@@ -159,7 +162,7 @@ def build_markdown_report(
     lines.extend(["", "## Top ofertas en Comida, Abarrotes y Bebidas", ""])
     food_deals = [
         d
-        for d in deals
+        for d in free_deals
         if d.store_type == "supermercado"
         and is_food_or_grocery(d.category)
         and "ropero" not in d.name.lower()
@@ -182,26 +185,40 @@ def build_markdown_report(
                 f"**-{deal.discount_pct:.0f}%** | {_verdict_label(deal.value_verdict)} | {deal.logistics_note} |"
             )
 
-    lines.extend(["", f"## Top {min(len(deals), max_rows)} mejores descuentos (Todas las categorías)", ""])
-    if not deals:
+    lines.extend(["", f"## Top {min(len(free_deals), max_rows)} mejores descuentos (Recojo en tienda / Delivery gratis)", ""])
+    if not free_deals:
         lines.append("_No se encontraron ofertas que cumplan los filtros en esta ejecución._")
-        return "\n".join(lines) + "\n"
-
-    lines.extend(
-        [
-            "| # | Tienda | Producto | Categoría | Antes | Ahora | Desc. | Veredicto | Análisis |",
-            "| ---: | --- | --- | --- | ---: | ---: | ---: | --- | --- |",
-        ]
-    )
-
-    for idx, deal in enumerate(deals[:max_rows], start=1):
-        tag = "🆕 " if deal.is_new_deal else ("📉 " if deal.price_dropped else "")
-        safe_name = deal.name.replace("|", "-")
-        lines.append(
-            f"| {idx} | {deal.store} | {tag}[{safe_name}]({deal.url}) | {deal.category} | "
-            f"S/ {deal.list_price:.2f} | **S/ {deal.sale_price:.2f}** | "
-            f"**-{deal.discount_pct:.0f}%** | {_verdict_label(deal.value_verdict)} | {deal.value_reason} |"
+    else:
+        lines.extend(
+            [
+                "| # | Tienda | Producto | Categoría | Antes | Ahora | Desc. | Veredicto | Análisis |",
+                "| ---: | --- | --- | --- | ---: | ---: | ---: | --- | --- |",
+            ]
         )
+        for idx, deal in enumerate(free_deals[:max_rows], start=1):
+            tag = "🆕 " if deal.is_new_deal else ("📉 " if deal.price_dropped else "")
+            safe_name = deal.name.replace("|", "-")
+            lines.append(
+                f"| {idx} | {deal.store} | {tag}[{safe_name}]({deal.url}) | {deal.category} | "
+                f"S/ {deal.list_price:.2f} | **S/ {deal.sale_price:.2f}** | "
+                f"**-{deal.discount_pct:.0f}%** | {_verdict_label(deal.value_verdict)} | {deal.value_reason} |"
+            )
+
+    if paid_deals:
+        lines.extend(["", f"## Ofertas solo con delivery pagado (separadas: {len(paid_deals)})", ""])
+        lines.extend(
+            [
+                "| # | Tienda | Producto | Categoría | Antes | Ahora | Desc. | Logística |",
+                "| ---: | --- | --- | --- | ---: | ---: | ---: | --- |",
+            ]
+        )
+        for idx, deal in enumerate(paid_deals[:40], start=1):
+            safe_name = deal.name.replace("|", "-")
+            lines.append(
+                f"| {idx} | {deal.store} | [{safe_name}]({deal.url}) | {deal.category} | "
+                f"S/ {deal.list_price:.2f} | **S/ {deal.sale_price:.2f}** | "
+                f"**-{deal.discount_pct:.0f}%** | {deal.logistics_note} |"
+            )
 
     return "\n".join(lines) + "\n"
 
@@ -216,6 +233,8 @@ def build_html_report(
     recommended_count = sum(1 for d in deals if d.value_verdict == "recomendado")
     normal_count = sum(1 for d in deals if d.value_verdict == "normal")
     flagged_count = sum(1 for d in deals if d.value_verdict == "revisar")
+    free_count = sum(1 for d in deals if d.fulfillment_type != "delivery_pagado")
+    paid_count = sum(1 for d in deals if d.fulfillment_type == "delivery_pagado")
     deals_json = json.dumps([d.to_dict() for d in deals], ensure_ascii=False)
     stores_json = json.dumps([r.to_dict() for r in store_results], ensure_ascii=False)
     updated_str = html.escape(generated_at.strftime("%Y-%m-%d %H:%M:%S %Z"))
@@ -396,6 +415,11 @@ def build_html_report(
         <option value="savings">Mayor ahorro (S/)</option>
         <option value="price_asc">Menor precio</option>
       </select>
+      <select id="fulfillmentFilter">
+        <option value="gratis" selected>🆓 Recojo en tienda / Delivery gratis ({free_count})</option>
+        <option value="delivery_pagado">🚚 Solo Delivery pagado ({paid_count})</option>
+        <option value="">Todos los envíos ({len(deals)})</option>
+      </select>
       <select id="verdictFilter">
         <option value="">Todos los análisis ({len(deals)})</option>
         <option value="recomendado">✅ Solo los que valen la pena ({recommended_count})</option>
@@ -426,6 +450,7 @@ def build_html_report(
     const searchInput = document.getElementById('searchInput');
     const minDiscFilter = document.getElementById('minDiscFilter');
     const sortBy = document.getElementById('sortBy');
+    const fulfillmentFilter = document.getElementById('fulfillmentFilter');
     const verdictFilter = document.getElementById('verdictFilter');
     const foodOnly = document.getElementById('foodOnly');
     const verifiedOnly = document.getElementById('verifiedOnly');
@@ -468,12 +493,14 @@ def build_html_report(
       const st = storeFilter.value;
       const cat = categoryFilter.value;
       const minD = Number(minDiscFilter.value || 0);
+      const fFilter = fulfillmentFilter.value;
       const vFilter = verdictFilter.value;
       const onlyFood = foodOnly.checked;
       const onlyVer = verifiedOnly.checked;
 
       let filtered = DEALS.filter(d => {{
         if (sType && (d.store_type || 'supermercado') !== sType) return false;
+        if (fFilter && (d.fulfillment_type || 'gratis') !== fFilter) return false;
         if (st && d.store !== st) return false;
         if (cat && d.category !== cat) return false;
         if (d.discount_pct < minD) return false;
@@ -528,7 +555,7 @@ def build_html_report(
       `).join('');
     }}
 
-    [searchInput, storeTypeFilter, storeFilter, categoryFilter, minDiscFilter, sortBy, verdictFilter, foodOnly, verifiedOnly]
+    [searchInput, storeTypeFilter, storeFilter, categoryFilter, minDiscFilter, sortBy, fulfillmentFilter, verdictFilter, foodOnly, verifiedOnly]
       .forEach(el => el.addEventListener('input', render));
     render();
   </script>
