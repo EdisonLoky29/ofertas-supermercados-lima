@@ -37,7 +37,12 @@ VTEX_STORES: tuple[VtexStoreConfig, ...] = (
     VtexStoreConfig(name="Flora & Fauna", base_url="https://www.florayfauna.pe", store_type="supermercado", enabled_by_default=False),
     VtexStoreConfig(name="Vega", base_url="https://www.vega.pe", store_type="supermercado"),
     VtexStoreConfig(name="Oechsle", base_url="https://www.oechsle.pe", store_type="tienda"),
-    VtexStoreConfig(name="Promart", base_url="https://www.promart.pe", store_type="tienda"),
+    VtexStoreConfig(
+        name="Promart",
+        base_url="https://www.promart.pe",
+        store_type="tienda",
+        official_seller_ids=("1", "oechsle"),
+    ),
     VtexStoreConfig(name="Cassinelli", base_url="https://www.cassinelli.com", store_type="tienda"),
 )
 
@@ -280,6 +285,8 @@ def parse_simulation_result(
 
     logistics_info = payload.get("logisticsInfo") or []
     pickup_available = False
+    has_any_pickup_sla = False
+    min_pickup_cost: float | None = None
     free_delivery = False
     has_delivery_sla = False
     min_delivery_cost: float | None = None
@@ -291,7 +298,11 @@ def parse_simulation_result(
             price_cents = sla.get("price")
             price_soles = (float(price_cents) / 100.0) if price_cents is not None else None
             if channel == "pickup-in-point":
-                pickup_available = True
+                has_any_pickup_sla = True
+                if price_soles is None or price_soles == 0.0:
+                    pickup_available = True
+                if price_soles is not None and (min_pickup_cost is None or price_soles < min_pickup_cost):
+                    min_pickup_cost = price_soles
                 store_info = sla.get("pickupStoreInfo") or {}
                 friendly = str(store_info.get("friendlyName") or "").strip()
                 if friendly and not pickup_label:
@@ -304,7 +315,7 @@ def parse_simulation_result(
                     if price_soles == 0.0:
                         free_delivery = True
 
-    if not is_available or (not pickup_available and not has_delivery_sla):
+    if not is_available or (not has_any_pickup_sla and not has_delivery_sla):
         return {
             "is_available": False,
             "pickup_available": False,
@@ -317,6 +328,8 @@ def parse_simulation_result(
     notes: list[str] = []
     if pickup_available:
         notes.append(f"Recojo ({pickup_label})" if pickup_label else "Recojo en tienda")
+    elif has_any_pickup_sla and min_pickup_cost is not None:
+        notes.append(f"Recojo/Locker desde S/ {min_pickup_cost:.2f}")
     if free_delivery:
         notes.append("Delivery gratis")
     elif has_delivery_sla and min_delivery_cost is not None:
