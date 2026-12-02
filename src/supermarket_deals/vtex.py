@@ -739,35 +739,42 @@ def scrape_vtex_store(
         if verify_top_logistics > 0 and ranked:
             candidates = select_balanced_candidates(ranked, limit=verify_top_logistics, per_category=100)
             log(f"Verificando stock, precio real y recojo/delivery en {len(candidates)} candidatas (balanceado por categoría)...")
-            first = candidates[0]
             send_coords = True
-            usable, reason = _simulate_single_deal(
-                store,
-                first,
-                seller_by_key.get(first.unique_key, "1"),
-                active_postal,
-                timeout,
-                coords=active_coords,
-                send_coords=True,
-            )
-            if usable and reason == "sin_stock_o_sla" and active_coords:
-                usable_no_geo, reason_no_geo = _simulate_single_deal(
+            usable = False
+            reason = "sin_candidatas"
+            probed_count = 0
+            for probe_deal in candidates[:3]:
+                probed_count += 1
+                usable, reason = _simulate_single_deal(
                     store,
-                    first,
-                    seller_by_key.get(first.unique_key, "1"),
+                    probe_deal,
+                    seller_by_key.get(probe_deal.unique_key, "1"),
                     active_postal,
                     timeout,
                     coords=active_coords,
-                    send_coords=False,
+                    send_coords=True,
                 )
-                if usable_no_geo and reason_no_geo in ("ok", "solo_delivery_pagado"):
-                    send_coords = False
-                    usable, reason = usable_no_geo, reason_no_geo
+                if usable and reason == "sin_stock_o_sla" and active_coords:
+                    usable_no_geo, reason_no_geo = _simulate_single_deal(
+                        store,
+                        probe_deal,
+                        seller_by_key.get(probe_deal.unique_key, "1"),
+                        active_postal,
+                        timeout,
+                        coords=active_coords,
+                        send_coords=False,
+                    )
+                    if usable_no_geo and reason_no_geo in ("ok", "solo_delivery_pagado"):
+                        send_coords = False
+                        usable, reason = usable_no_geo, reason_no_geo
 
-            stats[reason] = stats.get(reason, 0) + 1
+                stats[reason] = stats.get(reason, 0) + 1
+                if usable:
+                    break
+
             if usable:
                 simulation_supported = True
-                if len(candidates) > 1:
+                if len(candidates) > probed_count:
                     with ThreadPoolExecutor(max_workers=20) as sim_pool:
                         futures = [
                             sim_pool.submit(
@@ -780,7 +787,7 @@ def scrape_vtex_store(
                                 active_coords,
                                 send_coords,
                             )
-                            for deal in candidates[1:]
+                            for deal in candidates[probed_count:]
                         ]
                         for fut in as_completed(futures):
                             _, r = fut.result()
