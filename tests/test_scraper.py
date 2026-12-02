@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from supermarket_deals.analyzer import analyze_deals, extract_unit_price  # noqa: E402
 from supermarket_deals.falabella import FALABELLA_STORES, parse_falabella_results_list  # noqa: E402
 from supermarket_deals.models import Deal, StoreResult  # noqa: E402
+from supermarket_deals.ngr import NGR_STORES, parse_ngr_html  # noqa: E402
 from supermarket_deals.publisher import find_git_executable, publish_docs_to_github  # noqa: E402
 from supermarket_deals.report import get_lima_tz, is_food_or_grocery, write_reports  # noqa: E402
 from supermarket_deals.ripley import parse_ripley_html, parse_ripley_products_list  # noqa: E402
@@ -594,6 +595,27 @@ class SupermarketScraperTests(unittest.TestCase):
             self.assertIn("fulfillmentFilter", html_txt)
             self.assertIn("Solo Delivery pagado (1)", html_txt)
             self.assertIn("Ofertas solo con delivery pagado (separadas: 1)", md_txt)
+
+    def test_ngr_fastfood_parser(self) -> None:
+        popeyes_cfg = next(c for c in NGR_STORES if c.name == "Popeyes")
+        html_doc = (
+            '<html>'
+            '<script id="gtm-plp-product-data" type="application/json">'
+            '[{"id":"2146","name":"Locura Popeyes","price":19.9,"price_regular":34.9,'
+            '"brand":"Popeyes","categories":"[\\"Menú\\",\\"Promociones\\"]"}]'
+            '</script>'
+            '<ul><li class="item product product-item">'
+            '<a href="https://www.popeyes.com.pe/locura-popeyes" class="product-item-link">Locura Popeyes</a>'
+            '<img class="product-image-photo" src="https://www.popeyes.com.pe/img.jpg" />'
+            '</li></ul></html>'
+        )
+        deals = parse_ngr_html(html_doc, config=popeyes_cfg, min_discount_pct=10.0)
+        self.assertEqual(len(deals), 1)
+        self.assertEqual(deals[0].store, "Popeyes")
+        self.assertEqual(deals[0].store_type, "restaurante")
+        self.assertEqual(deals[0].discount_pct, 42.98)
+        self.assertEqual(deals[0].url, "https://www.popeyes.com.pe/locura-popeyes")
+        self.assertEqual(deals[0].image_url, "https://www.popeyes.com.pe/img.jpg")
 
 
 if __name__ == "__main__":

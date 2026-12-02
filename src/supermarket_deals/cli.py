@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .falabella import FALABELLA_STORES, scrape_falabella_store
 from .models import Deal, StoreResult
+from .ngr import NGR_STORES, scrape_ngr_store
 from .publisher import publish_docs_to_github
 from .report import is_food_or_grocery, write_reports
 from .ripley import scrape_ripley
@@ -24,6 +25,7 @@ _PRINT_LOCK = threading.Lock()
 STORE_TYPE_BY_NAME: dict[str, str] = {
     **{c.name: c.store_type for c in VTEX_STORES},
     **{c.name: c.store_type for c in FALABELLA_STORES},
+    **{c.name: "restaurante" for c in NGR_STORES},
     "Ripley": "tienda",
 }
 
@@ -39,6 +41,8 @@ def _matches_type(store_type: str, filter_mode: str) -> bool:
         return store_type == "supermercado"
     if filter_mode == "tiendas":
         return store_type == "tienda"
+    if filter_mode == "restaurantes":
+        return store_type == "restaurante"
     return True
 
 
@@ -77,18 +81,24 @@ def run_scrape(
         if _matches_type(cfg.store_type, store_type_filter)
         and (not selected_stores or cfg.name.lower() in selected_stores)
     ]
+    ngr_targets = [
+        cfg
+        for cfg in NGR_STORES
+        if _matches_type("restaurante", store_type_filter)
+        and (not selected_stores or cfg.name.lower() in selected_stores)
+    ]
     run_ripley = _matches_type("tienda", store_type_filter) and (
         not selected_stores or "ripley" in selected_stores
     )
 
-    total_stores = len(vtex_targets) + len(falabella_targets) + (1 if run_ripley else 0)
+    total_stores = len(vtex_targets) + len(falabella_targets) + len(ngr_targets) + (1 if run_ripley else 0)
     if not quiet:
         _log(
             f"Iniciando extracción en {total_stores} tienda(s) "
             f"(CP {postal_code}, descuento >= {min_discount_pct:.0f}%)..."
         )
 
-    with ThreadPoolExecutor(max_workers=10) as pool:
+    with ThreadPoolExecutor(max_workers=12) as pool:
         for cfg in vtex_targets:
             tasks.append(
                 pool.submit(
@@ -111,6 +121,15 @@ def run_scrape(
                     cfg,
                     min_discount_pct=min_discount_pct,
                     include_marketplace=include_marketplace,
+                    progress_cb=progress_cb,
+                )
+            )
+        for cfg in ngr_targets:
+            tasks.append(
+                pool.submit(
+                    scrape_ngr_store,
+                    cfg,
+                    min_discount_pct=min_discount_pct,
                     progress_cb=progress_cb,
                 )
             )
@@ -194,9 +213,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--store-type",
-        choices=("todos", "supermercados", "tiendas"),
+        choices=("todos", "supermercados", "tiendas", "restaurantes"),
         default="todos",
-        help="Filtrar ejecución por tipo: todos, supermercados o tiendas (default: todos).",
+        help="Filtrar ejecución por tipo: todos, supermercados, tiendas o restaurantes (default: todos).",
     )
     parser.add_argument(
         "--include-marketplace",
@@ -287,7 +306,11 @@ def main(argv: list[str] | None = None) -> int:
     print("\n=== Resumen por tienda ===", flush=True)
     for res in results:
         msg = f" | {res.error_message}" if res.error_message else ""
-        kind = "super" if res.store_type == "supermercado" else "tienda"
+        kind = (
+            "super"
+            if res.store_type == "supermercado"
+            else ("comida" if res.store_type == "restaurante" else "tienda")
+        )
         print(
             f"- {res.store:<14} ({kind:<6}) | estado={res.status:<7} | cats={res.categories_scanned:<2} "
             f"| ofertas={len(res.deals)}{msg}",

@@ -1,4 +1,4 @@
-"""Probe Peruvian fast-food chains for open web promos/catalogs without anti-bot blocks."""
+"""Inspect NGR Magento 2 gtm-plp-product-data and product card HTML across all 5 chains."""
 
 from __future__ import annotations
 
@@ -10,35 +10,31 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from supermarket_deals.http_client import DEFAULT_HEADERS, HttpClient  # noqa: E402
 
-TARGETS = [
-    ("Bembos", "https://www.bembos.com.pe/promociones"),
+NGR_URLS = [
     ("Popeyes", "https://www.popeyes.com.pe/promociones"),
-    ("Papa Johns", "https://www.papajohns.com.pe/promociones"),
     ("Chinawok", "https://www.chinawok.com.pe/promociones"),
-    ("Don Belisario", "https://www.donbelisario.com.pe/promociones"),
-    ("KFC", "https://www.kfc.com.pe/promociones"),
-    ("Pizza Hut", "https://www.pizzahut.com.pe/promociones"),
-    ("Burger King", "https://www.burgerking.pe/promociones"),
-    ("Starbucks", "https://www.starbucks.pe/menu"),
+    ("Bembos", "https://www.bembos.com.pe/menu/promociones"),
+    ("Papa Johns", "https://www.papajohns.com.pe/menu/promos-signature"),
+    ("Don Belisario", "https://www.donbelisario.com.pe/menu/promociones"),
 ]
 
 
 def main() -> None:
     client = HttpClient(timeout=10.0)
     headers = {**DEFAULT_HEADERS, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8"}
-    for name, url in TARGETS:
-        try:
-            r = client.get(url, headers=headers)
-            title_m = re.search(r"<title>(.*?)</title>", r.text, re.I | re.S)
-            title = title_m.group(1).strip()[:50] if title_m else "-"
-            markers = [
-                m
-                for m in ("__NEXT_DATA__", "S/", "precio", "promocion", "cf-chl", "captcha")
-                if m.lower() in r.text.lower()
-            ]
-            print(f"{name:<14} | HTTP {r.status_code} | len={len(r.text):<7} | title={title!r} | markers={markers}")
-        except Exception as exc:
-            print(f"{name:<14} | ERR {exc}")
+
+    for name, url in NGR_URLS:
+        r = client.get(url, headers=headers)
+        gtm = re.search(r'<script[^>]*id="gtm-plp-product-data"[^>]*>(.*?)</script>', r.text, re.S)
+        cards = len(re.findall(r'class="[^"]*product-item-info[^"]*"', r.text))
+        prices = re.findall(r"S/\s*\d+(?:[.,]\d{2})?", r.text)
+        print(f"{name:<14} | HTTP {r.status_code} | cards={cards} | prices={len(prices)} | gtm={'YES' if gtm else 'NO'}")
+        if name == "Popeyes":
+            if gtm:
+                print("  GTM sample:", gtm.group(1).strip()[:300])
+            m = re.search(r'<li[^>]*class="[^"]*product-item[^"]*"[^>]*>.*?</li>', r.text, re.S)
+            if m:
+                print("  Card sample:", re.sub(r"\s+", " ", m.group(0))[:450])
 
 
 if __name__ == "__main__":

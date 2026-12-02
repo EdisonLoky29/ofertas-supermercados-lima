@@ -135,7 +135,11 @@ def build_markdown_report(
 
     for res in store_results:
         detail = res.error_message or "Extracción completada"
-        kind_label = "Supermercado" if res.store_type == "supermercado" else "Tienda/Hogar"
+        kind_label = (
+            "Supermercado"
+            if res.store_type == "supermercado"
+            else ("Restaurante" if res.store_type == "restaurante" else "Tienda/Hogar")
+        )
         lines.append(
             f"| {res.store} | {kind_label} | {_status_badge(res.status)} | {res.categories_scanned} | {len(res.deals)} | {detail} |"
         )
@@ -396,8 +400,9 @@ def build_html_report(
     <section class="controls">
       <input id="searchInput" type="search" placeholder="Buscar producto, marca o categoría..." />
       <select id="storeTypeFilter">
-        <option value="">Supermercados y Tiendas</option>
+        <option value="">Todos los rubros</option>
         <option value="supermercado">🛒 Solo Supermercados</option>
+        <option value="restaurante">🍔 Solo Comida rápida / Restaurantes</option>
         <option value="tienda">🏬 Solo Tiendas por dpto. / Hogar</option>
       </select>
       <select id="storeFilter"><option value="">Todas las tiendas</option></select>
@@ -472,7 +477,7 @@ def build_html_report(
 
     STORES.forEach(s => {{
       const cls = s.status === 'ok' ? 'badge-ok' : (s.status === 'partial' ? 'badge-partial' : 'badge-blocked');
-      const kind = s.store_type === 'tienda' ? 'Tienda/Hogar' : 'Supermercado';
+      const kind = s.store_type === 'tienda' ? 'Tienda/Hogar' : (s.store_type === 'restaurante' ? 'Restaurante' : 'Supermercado');
       const card = document.createElement('div');
       card.className = 'status-card';
       card.innerHTML = `
