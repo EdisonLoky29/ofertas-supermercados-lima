@@ -675,8 +675,9 @@ def scrape_vtex_store(
                     client, search_url, params=params, extra_headers=region_headers
                 )
                 if idx == 0 and page == 0 and region_headers and (not isinstance(products, list) or not products):
-                    log("Región sin resultados en catálogo; reintentando búsqueda estándar...")
-                    region_headers = {}
+                    log("Región sin resultados en catálogo global; reintentando búsqueda estándar...")
+                    if not regional_sellers:
+                        region_headers = {}
                     code, products = _fetch_json(client, search_url, params=params)
                 if code in (403, 429) and not deals_by_key:
                     result.status = "blocked"

@@ -106,7 +106,16 @@ def parse_ripley_products_list(
     for item in products:
         if not isinstance(item, dict):
             continue
-        if item.get("isOutOfStock") is True or item.get("inStock") is False:
+        if (
+            item.get("isOutOfStock") is True
+            or item.get("inStock") is False
+            or item.get("isAvailable") is False
+            or item.get("available") is False
+            or str(item.get("status") or "").upper() in ("UNAVAILABLE", "OUT_OF_STOCK")
+        ):
+            continue
+        stock_val = item.get("stock")
+        if isinstance(stock_val, (int, float)) and stock_val <= 0:
             continue
 
         prices = item.get("prices") if isinstance(item.get("prices"), dict) else None

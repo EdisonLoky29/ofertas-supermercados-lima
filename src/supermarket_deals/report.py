@@ -62,7 +62,11 @@ def is_food_or_grocery(category: str) -> bool:
     return any(kw in cat_low for kw in FOOD_CATEGORY_KEYWORDS)
 
 
-def annotate_deal_changes(deals: list[Deal], seen_path: Path) -> None:
+def annotate_deal_changes(
+    deals: list[Deal],
+    seen_path: Path,
+    failed_stores: set[str] | None = None,
+) -> None:
     """Compare deals against previous snapshot and update seen_deals.json."""
     previous: dict[str, float] = {}
     if seen_path.exists():
@@ -74,13 +78,27 @@ def annotate_deal_changes(deals: list[Deal], seen_path: Path) -> None:
             previous = {}
 
     updated: dict[str, float] = {}
+    if failed_stores:
+        for key, prev_val in previous.items():
+            store_prefix = key.split(":", 1)[0]
+            if store_prefix in failed_stores:
+                updated[key] = prev_val
+
     for deal in deals:
+        deal.is_new_deal = False
+        deal.price_dropped = False
+        deal.price_increased = False
+        deal.prev_sale_price = None
         key = deal.unique_key
         prev_price = previous.get(key)
         if prev_price is None:
             deal.is_new_deal = True
-        elif deal.sale_price < prev_price:
+        elif deal.sale_price < prev_price - 0.005:
             deal.price_dropped = True
+            deal.prev_sale_price = round(prev_price, 2)
+        elif deal.sale_price > prev_price + 0.005:
+            deal.price_increased = True
+            deal.prev_sale_price = round(prev_price, 2)
         updated[key] = deal.sale_price
 
     seen_path.parent.mkdir(parents=True, exist_ok=True)
@@ -122,6 +140,7 @@ def build_markdown_report(
     flagged_count = sum(1 for d in free_deals if d.value_verdict == "revisar")
     new_deals = [d for d in deals if d.is_new_deal]
     dropped_deals = [d for d in deals if d.price_dropped]
+    increased_deals = [d for d in deals if d.price_increased]
     window_note = (
         f"{prev_generated_at.strftime('%Y-%m-%d %H:%M')} → {generated_at.strftime('%H:%M')}"
         if prev_generated_at is not None
@@ -131,7 +150,7 @@ def build_markdown_report(
         f"# Mejores Ofertas en Supermercados (Lima Metropolitana)",
         "",
         f"- **Actualizado:** {generated_at.strftime('%Y-%m-%d %H:%M:%S %Z')}",
-        f"- **Novedades ({window_note}):** `{len(new_deals)}` 🆕 nuevas · `{len(dropped_deals)}` 📉 bajaron de precio",
+        f"- **Novedades ({window_note}):** `{len(new_deals)}` 🆕 nuevas · `{len(dropped_deals)}` 📉 bajaron de precio · `{len(increased_deals)}` 📈 subieron de precio",
         f"- **Filtro principal:** Descuento >= {min_discount_pct:.0f}% | Recojo en tienda o delivery gratuito (tiendas 1P / SLA verificado)",
         f"- **Ofertas con recojo/envío gratis:** {len(free_deals)} (`{recommended_count}` ✅ Vale la pena · `{flagged_count}` ⚠️ Posible precio inflado/revisar)",
         f"- **Ofertas solo con delivery pagado (separadas):** {len(paid_deals)}",
@@ -190,7 +209,7 @@ def build_markdown_report(
             ]
         )
         for idx, deal in enumerate(food_deals[:40], start=1):
-            tag = "🆕 " if deal.is_new_deal else ("📉 " if deal.price_dropped else "")
+            tag = "🆕 " if deal.is_new_deal else ("📉 " if deal.price_dropped else ("📈 " if deal.price_increased else ""))
             safe_name = deal.name.replace("|", "-")
             lines.append(
                 f"| {idx} | {deal.store} | {tag}[{safe_name}]({deal.url}) | {deal.category} | "
@@ -209,7 +228,7 @@ def build_markdown_report(
             ]
         )
         for idx, deal in enumerate(free_deals[:max_rows], start=1):
-            tag = "🆕 " if deal.is_new_deal else ("📉 " if deal.price_dropped else "")
+            tag = "🆕 " if deal.is_new_deal else ("📉 " if deal.price_dropped else ("📈 " if deal.price_increased else ""))
             safe_name = deal.name.replace("|", "-")
             lines.append(
                 f"| {idx} | {deal.store} | {tag}[{safe_name}]({deal.url}) | {deal.category} | "
@@ -251,7 +270,9 @@ def build_html_report(
     paid_count = sum(1 for d in deals if d.fulfillment_type == "delivery_pagado")
     new_count = sum(1 for d in deals if d.is_new_deal)
     dropped_count = sum(1 for d in deals if d.price_dropped)
-    changes_count = new_count + dropped_count
+    increased_count = sum(1 for d in deals if d.price_increased)
+    changes_count = new_count + dropped_count + increased_count
+    unchanged_count = len(deals) - changes_count
     compare_label = (
         f"Comparado con {prev_generated_at.strftime('%d/%m %H:%M')} → {generated_at.strftime('%H:%M')}"
         if prev_generated_at is not None
@@ -450,6 +471,7 @@ def build_html_report(
     .list-price {{ font-size: 0.88rem; color: var(--muted); text-decoration: line-through; }}
     .logistics {{ font-size: 0.8rem; color: #cbd5e1; }}
     .new-tag {{ color: #fde047; font-size: 0.78rem; font-weight: 700; }}
+    .up-tag {{ color: #fb923c; font-size: 0.78rem; font-weight: 700; }}
     .verdict {{ font-size: 0.78rem; font-weight: 700; padding: 3px 8px; border-radius: 6px; display: inline-block; margin-top: 6px; }}
     .verdict-recomendado {{ background: rgba(34,197,94,.2); color: var(--accent); }}
     .verdict-normal {{ background: rgba(148,163,184,.18); color: #cbd5e1; }}
@@ -477,6 +499,10 @@ def build_html_report(
     .changes-pill-drop {{
       font-size: 0.78rem; font-weight: 700; padding: 2px 8px; border-radius: 999px;
       background: rgba(34, 197, 94, 0.18); color: var(--accent);
+    }}
+    .changes-pill-up {{
+      font-size: 0.78rem; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+      background: rgba(251, 146, 60, 0.18); color: #fb923c;
     }}
     .changes-actions {{ display: flex; gap: 8px; flex-wrap: wrap; }}
     .changes-btn {{
@@ -550,10 +576,12 @@ def build_html_report(
         <option value="revisar">⚠️ Solo posibles inflados ({flagged_count})</option>
       </select>
       <select id="changesFilter">
-        <option value="">Todas (nuevas y anteriores)</option>
+        <option value="">Todas (nuevas, cambios y sin cambios)</option>
         <option value="changes">🕒 Novedades última actualización ({changes_count})</option>
         <option value="new">🆕 Solo nuevas ofertas ({new_count})</option>
         <option value="dropped">📉 Solo bajaron de precio ({dropped_count})</option>
+        <option value="increased">📈 Solo subieron de precio ({increased_count})</option>
+        <option value="unchanged">⏸️ Solo las que se mantienen igual ({unchanged_count})</option>
       </select>
       <label style="font-size:0.88rem;display:flex;align-items:center;gap:6px;">
         <input id="foodOnly" type="checkbox" /> Solo comida, abarrotes y bebidas
@@ -719,10 +747,26 @@ def build_html_report(
     const categoryMulti = createMultiSelect(categoryFilterWrap, catOptions, 'Todas las categorías', 'categorías', () => {{ displayLimit = 300; render(); }});
 
     let changesPreviewOpen = false;
+    function changeBadgeHtml(d, extraStyle = '') {{
+      if (d.is_new_deal) {{
+        return `<div class="new-tag" style="${{extraStyle}}">🆕 Nueva oferta</div>`;
+      }}
+      if (d.price_dropped) {{
+        const prevTxt = d.prev_sale_price ? ` (antes S/ ${{Number(d.prev_sale_price).toFixed(2)}})` : '';
+        return `<div class="new-tag" style="${{extraStyle}}">📉 Bajó de precio${{prevTxt}}</div>`;
+      }}
+      if (d.price_increased) {{
+        const prevTxt = d.prev_sale_price ? ` (antes S/ ${{Number(d.prev_sale_price).toFixed(2)}})` : '';
+        return `<div class="up-tag" style="${{extraStyle}}">📈 Subió de precio${{prevTxt}}</div>`;
+      }}
+      return '';
+    }}
+
     function renderChangesPanel() {{
-      const changedDeals = DEALS.filter(d => d.is_new_deal || d.price_dropped);
+      const changedDeals = DEALS.filter(d => d.is_new_deal || d.price_dropped || d.price_increased);
       const newDealsCount = DEALS.filter(d => d.is_new_deal).length;
       const droppedDealsCount = DEALS.filter(d => d.price_dropped).length;
+      const increasedDealsCount = DEALS.filter(d => d.price_increased).length;
 
       if (HAS_PREV_RUN && changedDeals.length > 0 && changedDeals.length <= 250 && !recentChangesSection.dataset.toggled) {{
         changesPreviewOpen = true;
@@ -735,7 +779,7 @@ def build_html_report(
               🕒 Novedades de la última hora
               <span class="meta" style="font-weight:400;">(${{esc(COMPARE_LABEL)}})</span>
             </div>
-            <div class="meta">Sin ofertas nuevas ni bajadas de precio respecto a la ejecución anterior.</div>
+            <div class="meta">Sin ofertas nuevas ni cambios de precio respecto a la ejecución anterior.</div>
           </div>
         `;
         return;
@@ -755,11 +799,12 @@ def build_html_report(
           <div class="changes-title">
             🕒 Novedades de la última hora
             <span class="changes-pill-new">🆕 ${{newDealsCount}} nuevas</span>
-            <span class="changes-pill-drop">📉 ${{droppedDealsCount}} bajaron de precio</span>
+            <span class="changes-pill-drop">📉 ${{droppedDealsCount}} bajaron</span>
+            <span class="changes-pill-up">📈 ${{increasedDealsCount}} subieron</span>
             <span class="meta" style="font-weight:400;">(${{esc(COMPARE_LABEL)}})</span>
           </div>
           <div class="changes-actions">
-            <button type="button" id="filterChangesBtn" class="changes-btn">Filtrar todas en la grilla (${{changedDeals.length}})</button>
+            <button type="button" id="filterChangesBtn" class="changes-btn">Filtrar novedades en la grilla (${{changedDeals.length}})</button>
             <button type="button" id="toggleChangesPreviewBtn" class="changes-btn">${{changesPreviewOpen ? 'Ocultar vista rápida' : `Ver vista rápida (${{preview.length}})`}}</button>
           </div>
         </div>
@@ -769,7 +814,7 @@ def build_html_report(
               <span class="store-pill">${{esc(d.store)}}</span>
               <span class="disc-pill">-${{Math.round(d.discount_pct)}}%</span>
             </div>
-            <div class="new-tag">${{d.is_new_deal ? '🆕 Nueva oferta' : '📉 Bajó aún más'}}</div>
+            ${{changeBadgeHtml(d)}}
             <a class="deal-title" style="font-size:0.86rem;" href="${{esc(d.url)}}" target="_blank" rel="noopener noreferrer">${{esc(d.name)}}</a>
             <div class="prices">
               <span class="sale-price" style="font-size:1.05rem;">S/ ${{Number(d.sale_price).toFixed(2)}}</span>
@@ -808,9 +853,11 @@ def build_html_report(
       let filtered = DEALS.filter(d => {{
         if (sType && (d.store_type || 'supermercado') !== sType) return false;
         if (fFilter && (d.fulfillment_type || 'gratis') !== fFilter) return false;
-        if (cFilter === 'changes' && !d.is_new_deal && !d.price_dropped) return false;
+        if (cFilter === 'changes' && !d.is_new_deal && !d.price_dropped && !d.price_increased) return false;
         if (cFilter === 'new' && !d.is_new_deal) return false;
         if (cFilter === 'dropped' && !d.price_dropped) return false;
+        if (cFilter === 'increased' && !d.price_increased) return false;
+        if (cFilter === 'unchanged' && (d.is_new_deal || d.price_dropped || d.price_increased)) return false;
         if (selectedStores.size > 0 && !selectedStores.has(d.store)) return false;
         if (selectedCats.size > 0 && !selectedCats.has(d.category)) return false;
         if (d.discount_pct < minD) return false;
@@ -846,7 +893,7 @@ def build_html_report(
               <span class="store-pill">${{esc(d.store)}}</span>
               <span class="disc-pill">-${{Math.round(d.discount_pct)}}%</span>
             </div>
-            ${{d.is_new_deal ? '<div class="new-tag" style="margin-top:6px;">🆕 Nueva oferta</div>' : (d.price_dropped ? '<div class="new-tag" style="margin-top:6px;">📉 Bajó aún más</div>' : '')}}
+            ${{changeBadgeHtml(d, 'margin-top:6px;')}}
             ${{d.image_url ? `<img class="deal-img" loading="lazy" src="${{esc(d.image_url)}}" alt="${{esc(d.name)}}" style="margin-top:8px;" />` : ''}}
             <div style="margin-top:10px;">
               <a class="deal-title" href="${{esc(d.url)}}" target="_blank" rel="noopener noreferrer">${{esc(d.name)}}</a>
@@ -902,7 +949,8 @@ def write_reports(
         except (ValueError, OSError):
             prev_generated_at = None
 
-    annotate_deal_changes(deals, output_dir / "seen_deals.json")
+    failed_stores = {r.store for r in store_results if r.status in ("error", "blocked")}
+    annotate_deal_changes(deals, output_dir / "seen_deals.json", failed_stores=failed_stores)
     analyze_deals(deals, history_path=(output_dir / "price_history.json") if update_history else None)
 
     md_path = output_dir / "reporte_ofertas.md"

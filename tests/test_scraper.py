@@ -339,7 +339,19 @@ class SupermarketScraperTests(unittest.TestCase):
                                 {"type": "eventPrice", "price": ["24.90"]},
                                 {"type": "normalPrice", "price": ["49.80"]},
                             ],
-                        }
+                        },
+                        {
+                            "productId": "T2",
+                            "skuId": "T2-OOS",
+                            "displayName": "Producto Agotado",
+                            "brand": "Tottus",
+                            "url": "/tottus-pe/articulo/T2",
+                            "isOutOfStock": True,
+                            "prices": [
+                                {"type": "eventPrice", "price": ["10.00"]},
+                                {"type": "normalPrice", "price": ["20.00"]},
+                            ],
+                        },
                     ]
                 }
             }
@@ -433,11 +445,57 @@ class SupermarketScraperTests(unittest.TestCase):
             html2 = paths2["html"].read_text(encoding="utf-8")
             md2 = paths2["markdown"].read_text(encoding="utf-8")
             self.assertTrue(deal_dropped.price_dropped)
+            self.assertFalse(deal_dropped.is_new_deal)
+            self.assertEqual(deal_dropped.prev_sale_price, 18.0)
             self.assertTrue(deal_new.is_new_deal)
             self.assertIn("recentChangesSection", html2)
             self.assertIn("changesFilter", html2)
+            self.assertIn("Solo subieron de precio", html2)
             self.assertIn("Comparado con 27/11 15:00 → 16:00", html2)
             self.assertIn("15:00 → 16:00", md2)
+
+            # Third run: deal_new stays same price, deal_dropped goes up in price
+            later3 = datetime(2026, 11, 27, 17, 0, tzinfo=get_lima_tz())
+            deal_up = Deal(
+                store="Plaza Vea",
+                product_id="P1",
+                sku_id="SKU1",
+                name="Arroz Extra 5kg",
+                brand="Costeño",
+                category="Abarrotes",
+                list_price=30.0,
+                sale_price=19.0,
+                discount_pct=36.7,
+                savings=11.0,
+                url="https://www.plazavea.com.pe/arroz-5kg/p",
+                availability_verified=True,
+                is_available=True,
+                pickup_available=True,
+                logistics_note="Recojo en tienda",
+            )
+            deal_same = Deal(
+                store="Metro",
+                product_id="M2",
+                sku_id="SKU2",
+                name="Aceite Primor 1L",
+                brand="Primor",
+                category="Abarrotes",
+                list_price=12.0,
+                sale_price=8.0,
+                discount_pct=33.3,
+                savings=4.0,
+                url="https://www.metro.pe/aceite/p",
+                availability_verified=True,
+                is_available=True,
+                pickup_available=True,
+                logistics_note="Recojo en tienda",
+            )
+            write_reports([deal_up, deal_same], [res], out_dir, min_discount_pct=30.0, generated_at=later3)
+            self.assertTrue(deal_up.price_increased)
+            self.assertEqual(deal_up.prev_sale_price, 15.0)
+            self.assertFalse(deal_same.is_new_deal)
+            self.assertFalse(deal_same.price_dropped)
+            self.assertFalse(deal_same.price_increased)
 
     def test_analyzer_unit_price_cross_store_and_inflated_detection(self) -> None:
         label, val, kind = extract_unit_price("Nuggets de Pechuga de Pollo Braedt 330g", 7.25)
@@ -484,11 +542,42 @@ class SupermarketScraperTests(unittest.TestCase):
             savings=7.25,
             url="https://metro.pe/n1",
         )
-        analyze_deals([metro_iron, wong_iron, braedt_nuggets], history_path=None)
+        glitch_phone = Deal(
+            store="Ripley",
+            product_id="G1",
+            sku_id="G1",
+            name="IPHONE 15 128GB",
+            brand="APPLE",
+            category="Tecnología",
+            list_price=3299.0,
+            sale_price=3.0,
+            discount_pct=99.9,
+            savings=3296.0,
+            url="https://simple.ripley.com.pe/g1",
+        )
+        samsung_tv = Deal(
+            store="Saga Falabella",
+            product_id="S1",
+            sku_id="S1",
+            name="Smart TV Samsung 55",
+            brand="Samsung",
+            category="Tecnología",
+            list_price=2000.0,
+            sale_price=1300.0,
+            discount_pct=35.0,
+            savings=700.0,
+            url="https://www.falabella.com.pe/s1",
+        )
+        analyze_deals([metro_iron, wong_iron, braedt_nuggets, glitch_phone, samsung_tv], history_path=None)
         self.assertEqual(wong_iron.value_verdict, "revisar")
         self.assertIn("Más barato en Metro", wong_iron.value_reason)
         self.assertEqual(metro_iron.value_verdict, "revisar")  # private label >=65% + high MSRP
         self.assertEqual(braedt_nuggets.value_verdict, "recomendado")
+        self.assertIn("Marca reconocida", braedt_nuggets.value_reason)
+        self.assertEqual(glitch_phone.value_verdict, "revisar")
+        self.assertIn("Posible error de precio", glitch_phone.value_reason)
+        self.assertEqual(samsung_tv.value_verdict, "recomendado")
+        self.assertIn("Vale totalmente la pena", samsung_tv.value_reason)
 
     def test_write_reports_docs_index_and_git_publish(self) -> None:
         from unittest.mock import MagicMock, patch

@@ -38,6 +38,8 @@ class Deal:
     fulfillment_type: str = "gratis"  # "gratis" | "delivery_pagado"
     is_new_deal: bool = False
     price_dropped: bool = False
+    price_increased: bool = False
+    prev_sale_price: float | None = None
 
     @property
     def unique_key(self) -> str:
@@ -51,7 +53,7 @@ class Deal:
             return False
         if self.availability_verified:
             return self.pickup_available is True or self.free_delivery is True
-        if self.pickup_available is False and self.free_delivery is False:
+        if self.pickup_available is False and self.free_delivery is not True:
             return False
         return self.is_official_seller
 

@@ -38,6 +38,172 @@ PRIVATE_OR_CLEARANCE_BRANDS: tuple[str, ...] = (
     "just home collection",
     "roberta allen",
     "mica",
+    "bell's",
+    "bells",
+    "precio uno",
+    "aro",
+    "wurzburg",
+    "recco",
+    "miray",
+    "orange",
+    "generic",
+    "generico",
+    "sin marca",
+)
+
+REPUTABLE_COMMERCIAL_BRANDS: tuple[str, ...] = (
+    # Alimentos y bebidas
+    "gloria",
+    "laive",
+    "nestle",
+    "donofrio",
+    "d'onofrio",
+    "alicorp",
+    "costeno",
+    "primor",
+    "cocinero",
+    "molitalia",
+    "don vittorio",
+    "nicolini",
+    "anita",
+    "san fernando",
+    "redondos",
+    "braedt",
+    "otto kunz",
+    "suiza",
+    "bimbo",
+    "kellogg",
+    "quaker",
+    "inca kola",
+    "coca cola",
+    "coca-cola",
+    "pepsi",
+    "san luis",
+    "san mateo",
+    "frugos",
+    "pulp",
+    "nescafe",
+    "altomayo",
+    "juan valdez",
+    "sublime",
+    "ferrero",
+    "lindt",
+    "milka",
+    "oreo",
+    "lays",
+    "doritos",
+    "pringles",
+    "heinz",
+    "hellmann",
+    "alacena",
+    "florida",
+    "campomar",
+    "fanny",
+    # Limpieza y cuidado personal
+    "ariel",
+    "ace",
+    "bolivar",
+    "marsella",
+    "opal",
+    "downy",
+    "suavitel",
+    "ayudin",
+    "sapolio",
+    "poett",
+    "clorox",
+    "lysol",
+    "elite",
+    "suave",
+    "scott",
+    "kleenex",
+    "huggies",
+    "pampers",
+    "babysec",
+    "dove",
+    "pantene",
+    "head & shoulders",
+    "sedal",
+    "elvive",
+    "nivea",
+    "eucerin",
+    "cerave",
+    "la roche",
+    "garnier",
+    "loreal",
+    "l'oreal",
+    "colgate",
+    "oral-b",
+    "oral b",
+    "sensodyne",
+    "gillette",
+    "rexona",
+    "old spice",
+    "always",
+    "nosotras",
+    "kotex",
+    # Tecnología y electrohogar
+    "samsung",
+    "lg",
+    "sony",
+    "apple",
+    "xiaomi",
+    "motorola",
+    "lenovo",
+    "hp",
+    "asus",
+    "acer",
+    "dell",
+    "epson",
+    "canon",
+    "jbl",
+    "bose",
+    "philips",
+    "oster",
+    "bosch",
+    "electrolux",
+    "mabe",
+    "whirlpool",
+    "indurama",
+    "sole",
+    "imaco",
+    "thomas",
+    "black+decker",
+    "black & decker",
+    "dewalt",
+    "makita",
+    "stanley",
+    "tramontina",
+    "pyrex",
+    "tefal",
+    "t-fal",
+    # Moda y calzado
+    "nike",
+    "adidas",
+    "puma",
+    "reebok",
+    "under armour",
+    "new balance",
+    "converse",
+    "vans",
+    "skechers",
+    "caterpillar",
+    "columbia",
+    "north face",
+    "levi's",
+    "levis",
+    "tommy hilfiger",
+    "calvin klein",
+    "lacoste",
+    "guess",
+    "dockers",
+    "umbro",
+    # Comida rápida
+    "bembos",
+    "popeyes",
+    "chinawok",
+    "papa johns",
+    "papa john's",
+    "don belisario",
 )
 
 STOPWORDS: set[str] = {
@@ -183,12 +349,23 @@ def _is_private_label(deal: Deal) -> bool:
     return any(pb in brand_n or pb in name_n for pb in PRIVATE_OR_CLEARANCE_BRANDS)
 
 
+def _is_reputable_brand(deal: Deal) -> bool:
+    brand_n = _norm(deal.brand)
+    name_n = _norm(deal.name)
+    store_n = _norm(deal.store)
+    return any(rb in brand_n or rb in name_n or (deal.store_type == "restaurante" and rb in store_n) for rb in REPUTABLE_COMMERCIAL_BRANDS)
+
+
 def _check_inflated_heuristics(deal: Deal, unit_val: float | None, unit_kind: str) -> list[str]:
-    """Detect common Peruvian retail inflated-MSRP or poor unit-value patterns."""
+    """Detect common Peruvian retail inflated-MSRP, glitch-price, or poor unit-value patterns."""
     warnings: list[str] = []
     name_n = _norm(deal.name)
     cat_n = _norm(deal.category)
 
+    if (deal.list_price >= 400 and deal.sale_price <= 35) or (deal.discount_pct >= 92 and deal.list_price >= 200):
+        warnings.append(f"Posible error de precio o cuota (S/ {deal.sale_price:.2f} vs S/ {deal.list_price:.0f})")
+    if not deal.is_official_seller and deal.discount_pct >= 60:
+        warnings.append(f"Vendedor tercero ({deal.seller_name or 'Marketplace'}) con % muy alto")
     if "licuadora" in name_n and deal.list_price >= 700:
         warnings.append(f"Precio regular inflado para licuadora (S/ {deal.list_price:.0f})")
     if ("plancha" in name_n or "hervidor" in name_n or "cafetera" in name_n) and deal.list_price >= 110 and _is_private_label(deal):
@@ -267,18 +444,39 @@ def analyze_deals(
             if "detergente" in _norm(deal.name) and unit_val <= 9.0:
                 positives.append(f"Económico ({unit_label})")
 
+        is_priv = _is_private_label(deal)
+        is_reputable = _is_reputable_brand(deal)
+        brand_label = deal.brand.strip() or deal.store
+        if is_reputable:
+            positives.insert(0, f"Marca reconocida ({brand_label})")
+        elif not is_priv and deal.brand.strip():
+            if deal.discount_pct >= 30.0:
+                positives.insert(0, f"Marca comercial ({brand_label})")
+
+        if deal.savings >= 15.0 and deal.store_type in ("supermercado", "restaurante"):
+            positives.append(f"Ahorro alto (S/ {deal.savings:.2f})")
+        elif deal.savings >= 50.0 and deal.store_type == "tienda":
+            positives.append(f"Ahorro alto (S/ {deal.savings:.2f})")
+
         if warnings:
             deal.value_verdict = "revisar"
-            deal.value_reason = " · ".join([*warnings, *positives])
-        elif positives or (not _is_private_label(deal) and deal.discount_pct >= 35.0):
+            deal.value_reason = " · ".join([*warnings, *positives]) + " → Revisar antes de comprar"
+        elif (
+            (is_reputable and deal.discount_pct >= 25.0)
+            or (not is_priv and deal.discount_pct >= 35.0)
+            or any("Mejor precio vs" in p or "Mínimo histórico" in p or "Buen precio/" in p or "Económico" in p for p in positives)
+        ):
             deal.value_verdict = "recomendado"
             if not positives:
                 positives.append("Marca comercial con buen % real")
-            deal.value_reason = " · ".join(positives)
+            deal.value_reason = " · ".join(positives) + " → Vale totalmente la pena"
         else:
             deal.value_verdict = "normal"
-            deal.value_reason = (
-                "Descuento estándar" if not _is_private_label(deal) else "Marca propia (comparar precio final)"
-            )
+            if is_priv:
+                deal.value_reason = f"Marca propia ({brand_label}) · Validar calidad/precio final → Compra normal"
+            elif is_reputable:
+                deal.value_reason = f"Marca reconocida ({brand_label}) · Descuento moderado (-{deal.discount_pct:.0f}%) → Útil si ya lo ibas a comprar"
+            else:
+                deal.value_reason = f"Descuento estándar (-{deal.discount_pct:.0f}%) → Compra normal"
 
     return deals

@@ -130,6 +130,29 @@ def _extract_price_from_list(prices: list[dict[str, Any]], target_types: tuple[s
     return 0.0
 
 
+def _is_falabella_item_available(item: dict[str, Any]) -> bool:
+    """Return False when Falabella/Tottus/Sodimac metadata marks the item out of stock."""
+    if (
+        item.get("isOutOfStock") is True
+        or item.get("inStock") is False
+        or item.get("isAvailable") is False
+        or item.get("isPurchaseable") is False
+        or item.get("available") is False
+    ):
+        return False
+    stock = item.get("stock")
+    if isinstance(stock, (int, float)) and stock <= 0:
+        return False
+    avail = item.get("availability")
+    if isinstance(avail, dict) and avail:
+        if not any(bool(v) for v in avail.values()):
+            return False
+    badges = " ".join(str(b).lower() for b in (item.get("multipurposeIcons") or []))
+    if "agotado" in badges or "sin stock" in badges:
+        return False
+    return True
+
+
 def parse_falabella_results_list(
     results: list[dict[str, Any]],
     category_name: str,
@@ -140,6 +163,8 @@ def parse_falabella_results_list(
     deals: list[Deal] = []
     for item in results:
         if not isinstance(item, dict):
+            continue
+        if not _is_falabella_item_available(item):
             continue
         prices = item.get("prices") or []
         sale_price = _extract_price_from_list(prices, ("eventprice", "internetprice", "offerprice"))
