@@ -393,6 +393,52 @@ class SupermarketScraperTests(unittest.TestCase):
             self.assertIn("Arroz Extra 5kg", paths["html"].read_text(encoding="utf-8"))
             self.assertIn("-40%", paths["markdown"].read_text(encoding="utf-8"))
 
+            # Second run 1 hour later: deal drops price and a new deal appears
+            later = datetime(2026, 11, 27, 16, 0, tzinfo=get_lima_tz())
+            deal_dropped = Deal(
+                store="Plaza Vea",
+                product_id="P1",
+                sku_id="SKU1",
+                name="Arroz Extra 5kg",
+                brand="Costeño",
+                category="Abarrotes",
+                list_price=30.0,
+                sale_price=15.0,
+                discount_pct=50.0,
+                savings=15.0,
+                url="https://www.plazavea.com.pe/arroz-5kg/p",
+                availability_verified=True,
+                is_available=True,
+                pickup_available=True,
+                logistics_note="Recojo en tienda",
+            )
+            deal_new = Deal(
+                store="Metro",
+                product_id="M2",
+                sku_id="SKU2",
+                name="Aceite Primor 1L",
+                brand="Primor",
+                category="Abarrotes",
+                list_price=12.0,
+                sale_price=8.0,
+                discount_pct=33.3,
+                savings=4.0,
+                url="https://www.metro.pe/aceite/p",
+                availability_verified=True,
+                is_available=True,
+                pickup_available=True,
+                logistics_note="Recojo en tienda",
+            )
+            paths2 = write_reports([deal_dropped, deal_new], [res], out_dir, min_discount_pct=30.0, generated_at=later)
+            html2 = paths2["html"].read_text(encoding="utf-8")
+            md2 = paths2["markdown"].read_text(encoding="utf-8")
+            self.assertTrue(deal_dropped.price_dropped)
+            self.assertTrue(deal_new.is_new_deal)
+            self.assertIn("recentChangesSection", html2)
+            self.assertIn("changesFilter", html2)
+            self.assertIn("Comparado con 27/11 15:00 → 16:00", html2)
+            self.assertIn("15:00 → 16:00", md2)
+
     def test_analyzer_unit_price_cross_store_and_inflated_detection(self) -> None:
         label, val, kind = extract_unit_price("Nuggets de Pechuga de Pollo Braedt 330g", 7.25)
         self.assertEqual(kind, "kg")

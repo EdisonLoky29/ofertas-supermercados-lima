@@ -113,16 +113,25 @@ def build_markdown_report(
     generated_at: datetime,
     min_discount_pct: float,
     max_rows: int = 80,
+    prev_generated_at: datetime | None = None,
 ) -> str:
     """Render a concise Markdown summary of top deals and store statuses."""
     free_deals = [d for d in deals if d.fulfillment_type != "delivery_pagado"]
     paid_deals = [d for d in deals if d.fulfillment_type == "delivery_pagado"]
     recommended_count = sum(1 for d in free_deals if d.value_verdict == "recomendado")
     flagged_count = sum(1 for d in free_deals if d.value_verdict == "revisar")
+    new_deals = [d for d in deals if d.is_new_deal]
+    dropped_deals = [d for d in deals if d.price_dropped]
+    window_note = (
+        f"{prev_generated_at.strftime('%Y-%m-%d %H:%M')} → {generated_at.strftime('%H:%M')}"
+        if prev_generated_at is not None
+        else "Primera ejecución registrada"
+    )
     lines = [
         f"# Mejores Ofertas en Supermercados (Lima Metropolitana)",
         "",
         f"- **Actualizado:** {generated_at.strftime('%Y-%m-%d %H:%M:%S %Z')}",
+        f"- **Novedades ({window_note}):** `{len(new_deals)}` 🆕 nuevas · `{len(dropped_deals)}` 📉 bajaron de precio",
         f"- **Filtro principal:** Descuento >= {min_discount_pct:.0f}% | Recojo en tienda o delivery gratuito (tiendas 1P / SLA verificado)",
         f"- **Ofertas con recojo/envío gratis:** {len(free_deals)} (`{recommended_count}` ✅ Vale la pena · `{flagged_count}` ⚠️ Posible precio inflado/revisar)",
         f"- **Ofertas solo con delivery pagado (separadas):** {len(paid_deals)}",
@@ -232,6 +241,7 @@ def build_html_report(
     store_results: list[StoreResult],
     generated_at: datetime,
     min_discount_pct: float,
+    prev_generated_at: datetime | None = None,
 ) -> str:
     """Render an interactive standalone HTML dashboard for browsing supermarket deals."""
     recommended_count = sum(1 for d in deals if d.value_verdict == "recomendado")
@@ -239,9 +249,19 @@ def build_html_report(
     flagged_count = sum(1 for d in deals if d.value_verdict == "revisar")
     free_count = sum(1 for d in deals if d.fulfillment_type != "delivery_pagado")
     paid_count = sum(1 for d in deals if d.fulfillment_type == "delivery_pagado")
+    new_count = sum(1 for d in deals if d.is_new_deal)
+    dropped_count = sum(1 for d in deals if d.price_dropped)
+    changes_count = new_count + dropped_count
+    compare_label = (
+        f"Comparado con {prev_generated_at.strftime('%d/%m %H:%M')} → {generated_at.strftime('%H:%M')}"
+        if prev_generated_at is not None
+        else "Primera ejecución registrada"
+    )
+    has_prev_run = prev_generated_at is not None
     deals_json = json.dumps([d.to_dict() for d in deals], ensure_ascii=False)
     stores_json = json.dumps([r.to_dict() for r in store_results], ensure_ascii=False)
     updated_str = html.escape(generated_at.strftime("%Y-%m-%d %H:%M:%S %Z"))
+    compare_label_esc = html.escape(compare_label)
 
     return f"""<!DOCTYPE html>
 <html lang="es">
@@ -435,6 +455,50 @@ def build_html_report(
     .verdict-normal {{ background: rgba(148,163,184,.18); color: #cbd5e1; }}
     .verdict-revisar {{ background: rgba(245,158,11,.22); color: var(--warn); }}
     .reason {{ font-size: 0.77rem; color: var(--muted); margin-top: 4px; line-height: 1.3; }}
+    .changes-panel {{
+      background: var(--card);
+      border: 1px solid rgba(250, 204, 21, 0.35);
+      border-radius: 12px;
+      padding: 14px 16px;
+      margin-bottom: 18px;
+    }}
+    .changes-head {{
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }}
+    .changes-title {{ font-weight: 700; font-size: 1rem; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
+    .changes-pill-new {{
+      font-size: 0.78rem; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+      background: rgba(250, 204, 21, 0.16); color: #fde047;
+    }}
+    .changes-pill-drop {{
+      font-size: 0.78rem; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+      background: rgba(34, 197, 94, 0.18); color: var(--accent);
+    }}
+    .changes-actions {{ display: flex; gap: 8px; flex-wrap: wrap; }}
+    .changes-btn {{
+      background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 6px 12px; font-size: 0.85rem; cursor: pointer;
+    }}
+    .changes-btn:hover {{ border-color: var(--link); color: var(--link); }}
+    .changes-strip {{
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 10px;
+      margin-top: 12px;
+    }}
+    .change-mini {{
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }}
   </style>
 </head>
 <body>
@@ -448,6 +512,8 @@ def build_html_report(
     </header>
 
     <section id="statusGrid" class="status-grid"></section>
+
+    <section id="recentChangesSection" class="changes-panel"></section>
 
     <section class="controls">
       <input id="searchInput" type="search" placeholder="Buscar producto, marca o categoría..." />
@@ -483,6 +549,12 @@ def build_html_report(
         <option value="no_inflado">✅ Vale la pena + ⚖️ Normal ({recommended_count + normal_count})</option>
         <option value="revisar">⚠️ Solo posibles inflados ({flagged_count})</option>
       </select>
+      <select id="changesFilter">
+        <option value="">Todas (nuevas y anteriores)</option>
+        <option value="changes">🕒 Novedades última actualización ({changes_count})</option>
+        <option value="new">🆕 Solo nuevas ofertas ({new_count})</option>
+        <option value="dropped">📉 Solo bajaron de precio ({dropped_count})</option>
+      </select>
       <label style="font-size:0.88rem;display:flex;align-items:center;gap:6px;">
         <input id="foodOnly" type="checkbox" /> Solo comida, abarrotes y bebidas
       </label>
@@ -502,8 +574,11 @@ def build_html_report(
     const STORES = {stores_json};
     const DEALS = {deals_json};
     const FOOD_KWS = {json.dumps(list(FOOD_CATEGORY_KEYWORDS), ensure_ascii=False)};
+    const COMPARE_LABEL = {json.dumps(compare_label, ensure_ascii=False)};
+    const HAS_PREV_RUN = {'true' if has_prev_run else 'false'};
 
     const statusGrid = document.getElementById('statusGrid');
+    const recentChangesSection = document.getElementById('recentChangesSection');
     const dealsGrid = document.getElementById('dealsGrid');
     const storeTypeFilter = document.getElementById('storeTypeFilter');
     const storeFilterWrap = document.getElementById('storeFilterWrap');
@@ -513,6 +588,7 @@ def build_html_report(
     const sortBy = document.getElementById('sortBy');
     const fulfillmentFilter = document.getElementById('fulfillmentFilter');
     const verdictFilter = document.getElementById('verdictFilter');
+    const changesFilter = document.getElementById('changesFilter');
     const foodOnly = document.getElementById('foodOnly');
     const verifiedOnly = document.getElementById('verifiedOnly');
     const countLabel = document.getElementById('countLabel');
@@ -642,6 +718,81 @@ def build_html_report(
     const storeMulti = createMultiSelect(storeFilterWrap, storeOptions, 'Todas las tiendas', 'tiendas', () => {{ displayLimit = 300; render(); }});
     const categoryMulti = createMultiSelect(categoryFilterWrap, catOptions, 'Todas las categorías', 'categorías', () => {{ displayLimit = 300; render(); }});
 
+    let changesPreviewOpen = false;
+    function renderChangesPanel() {{
+      const changedDeals = DEALS.filter(d => d.is_new_deal || d.price_dropped);
+      const newDealsCount = DEALS.filter(d => d.is_new_deal).length;
+      const droppedDealsCount = DEALS.filter(d => d.price_dropped).length;
+
+      if (HAS_PREV_RUN && changedDeals.length > 0 && changedDeals.length <= 250 && !recentChangesSection.dataset.toggled) {{
+        changesPreviewOpen = true;
+      }}
+
+      if (changedDeals.length === 0) {{
+        recentChangesSection.innerHTML = `
+          <div class="changes-head">
+            <div class="changes-title">
+              🕒 Novedades de la última hora
+              <span class="meta" style="font-weight:400;">(${{esc(COMPARE_LABEL)}})</span>
+            </div>
+            <div class="meta">Sin ofertas nuevas ni bajadas de precio respecto a la ejecución anterior.</div>
+          </div>
+        `;
+        return;
+      }}
+
+      const prioritized = [...changedDeals].sort((a, b) => {{
+        const aFree = (a.fulfillment_type || 'gratis') === 'gratis' ? 1 : 0;
+        const bFree = (b.fulfillment_type || 'gratis') === 'gratis' ? 1 : 0;
+        if (bFree !== aFree) return bFree - aFree;
+        if (Boolean(b.price_dropped) !== Boolean(a.price_dropped)) return b.price_dropped ? 1 : -1;
+        return b.discount_pct - a.discount_pct || b.savings - a.savings;
+      }});
+      const preview = prioritized.slice(0, 12);
+
+      recentChangesSection.innerHTML = `
+        <div class="changes-head">
+          <div class="changes-title">
+            🕒 Novedades de la última hora
+            <span class="changes-pill-new">🆕 ${{newDealsCount}} nuevas</span>
+            <span class="changes-pill-drop">📉 ${{droppedDealsCount}} bajaron de precio</span>
+            <span class="meta" style="font-weight:400;">(${{esc(COMPARE_LABEL)}})</span>
+          </div>
+          <div class="changes-actions">
+            <button type="button" id="filterChangesBtn" class="changes-btn">Filtrar todas en la grilla (${{changedDeals.length}})</button>
+            <button type="button" id="toggleChangesPreviewBtn" class="changes-btn">${{changesPreviewOpen ? 'Ocultar vista rápida' : `Ver vista rápida (${{preview.length}})`}}</button>
+          </div>
+        </div>
+        ${{changesPreviewOpen ? `<div class="changes-strip">${{preview.map(d => `
+          <div class="change-mini">
+            <div class="deal-top">
+              <span class="store-pill">${{esc(d.store)}}</span>
+              <span class="disc-pill">-${{Math.round(d.discount_pct)}}%</span>
+            </div>
+            <div class="new-tag">${{d.is_new_deal ? '🆕 Nueva oferta' : '📉 Bajó aún más'}}</div>
+            <a class="deal-title" style="font-size:0.86rem;" href="${{esc(d.url)}}" target="_blank" rel="noopener noreferrer">${{esc(d.name)}}</a>
+            <div class="prices">
+              <span class="sale-price" style="font-size:1.05rem;">S/ ${{Number(d.sale_price).toFixed(2)}}</span>
+              <span class="list-price" style="font-size:0.8rem;">S/ ${{Number(d.list_price).toFixed(2)}}</span>
+            </div>
+          </div>
+        `).join('')}}</div>` : ''}}
+      `;
+
+      document.getElementById('filterChangesBtn').addEventListener('click', () => {{
+        changesFilter.value = 'changes';
+        displayLimit = 300;
+        render();
+        document.querySelector('.controls').scrollIntoView({{ behavior: 'smooth', block: 'start' }});
+      }});
+      document.getElementById('toggleChangesPreviewBtn').addEventListener('click', () => {{
+        recentChangesSection.dataset.toggled = '1';
+        changesPreviewOpen = !changesPreviewOpen;
+        renderChangesPanel();
+      }});
+    }}
+    renderChangesPanel();
+
     function render() {{
       const q = searchInput.value.trim().toLowerCase();
       const sType = storeTypeFilter.value;
@@ -650,12 +801,16 @@ def build_html_report(
       const minD = Number(minDiscFilter.value || 0);
       const fFilter = fulfillmentFilter.value;
       const vFilter = verdictFilter.value;
+      const cFilter = changesFilter.value;
       const onlyFood = foodOnly.checked;
       const onlyVer = verifiedOnly.checked;
 
       let filtered = DEALS.filter(d => {{
         if (sType && (d.store_type || 'supermercado') !== sType) return false;
         if (fFilter && (d.fulfillment_type || 'gratis') !== fFilter) return false;
+        if (cFilter === 'changes' && !d.is_new_deal && !d.price_dropped) return false;
+        if (cFilter === 'new' && !d.is_new_deal) return false;
+        if (cFilter === 'dropped' && !d.price_dropped) return false;
         if (selectedStores.size > 0 && !selectedStores.has(d.store)) return false;
         if (selectedCats.size > 0 && !selectedCats.has(d.category)) return false;
         if (d.discount_pct < minD) return false;
@@ -712,7 +867,7 @@ def build_html_report(
       `).join('');
     }}
 
-    [searchInput, storeTypeFilter, minDiscFilter, sortBy, fulfillmentFilter, verdictFilter, foodOnly, verifiedOnly]
+    [searchInput, storeTypeFilter, minDiscFilter, sortBy, fulfillmentFilter, verdictFilter, changesFilter, foodOnly, verifiedOnly]
       .forEach(el => el.addEventListener('input', () => {{ displayLimit = 300; render(); }}));
     loadMoreBtn.addEventListener('click', () => {{ displayLimit += 300; render(); }});
     showAllBtn.addEventListener('click', () => {{ displayLimit = 999999; render(); }});
@@ -736,10 +891,20 @@ def write_reports(
     now = generated_at or datetime.now(LIMA_TZ)
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    json_path = output_dir / "latest_deals.json"
+    prev_generated_at: datetime | None = None
+    if json_path.exists():
+        try:
+            prev_payload = json.loads(json_path.read_text(encoding="utf-8"))
+            raw_prev_ts = prev_payload.get("generated_at") if isinstance(prev_payload, dict) else None
+            if isinstance(raw_prev_ts, str) and raw_prev_ts.strip():
+                prev_generated_at = datetime.fromisoformat(raw_prev_ts)
+        except (ValueError, OSError):
+            prev_generated_at = None
+
     annotate_deal_changes(deals, output_dir / "seen_deals.json")
     analyze_deals(deals, history_path=(output_dir / "price_history.json") if update_history else None)
 
-    json_path = output_dir / "latest_deals.json"
     md_path = output_dir / "reporte_ofertas.md"
     html_path = output_dir / "reporte_ofertas.html"
 
@@ -752,10 +917,22 @@ def write_reports(
     }
     json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     md_path.write_text(
-        build_markdown_report(deals, store_results, now, min_discount_pct),
+        build_markdown_report(
+            deals,
+            store_results,
+            now,
+            min_discount_pct,
+            prev_generated_at=prev_generated_at,
+        ),
         encoding="utf-8",
     )
-    html_content = build_html_report(deals, store_results, now, min_discount_pct)
+    html_content = build_html_report(
+        deals,
+        store_results,
+        now,
+        min_discount_pct,
+        prev_generated_at=prev_generated_at,
+    )
     html_path.write_text(html_content, encoding="utf-8")
 
     result_paths: dict[str, Path] = {"json": json_path, "markdown": md_path, "html": html_path}
