@@ -6,7 +6,7 @@ $ErrorActionPreference = "Stop"
 
 $uvExe = "$HOME\.local\bin\uv.exe"
 $projectDir = "C:\Users\edison.rosales\.gemini\antigravity\scratch\supermarket-deals-peru"
-$arg = "run --offline --project `"$projectDir`" python -u -m supermarket_deals.cli --min-discount 10 --pages 3 --verify-logistics 1500 --postal-code 15103 --pickup `"Angelica Gamarra`" --git-push"
+$arg = "run --offline --project `"$projectDir`" python -u -m supermarket_deals.cli --min-discount 10 --pages 50 --verify-logistics 10000 --postal-code 15103 --pickup `"Angelica Gamarra`" --git-push"
 
 # 1. Eliminar cualquier tarea previa o duplicada relacionada al proyecto
 $existing = Get-ScheduledTask | Where-Object {

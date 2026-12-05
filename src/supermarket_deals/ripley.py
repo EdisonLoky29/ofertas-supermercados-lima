@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import urllib.error
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from html.parser import HTMLParser
 from typing import Any, Callable
 from urllib.parse import quote, urljoin
@@ -16,11 +17,17 @@ from .vtex import compute_discount_pct
 RIPLEY_BASE_URL = "https://simple.ripley.com.pe"
 RIPLEY_SEARCH_TERMS: tuple[tuple[str, str], ...] = (
     ("Tecnología", "celular"),
+    ("Televisores", "televisor"),
+    ("Cómputo", "laptop"),
+    ("Audio", "audifonos"),
     ("Electrohogar", "licuadora"),
+    ("Cocina Electro", "freidora"),
     ("Moda Hombre", "zapatillas"),
     ("Moda Mujer", "casaca"),
     ("Hogar", "colchon"),
     ("Belleza", "perfume"),
+    ("Juguetería", "juguetes"),
+    ("Navidad", "navidad"),
 )
 
 _STATE_MARKERS = (
@@ -254,24 +261,35 @@ def _fetch_ripley_category(
     min_discount_pct: float,
     log: Callable[[str], None],
 ) -> tuple[bool, list[Deal]]:
-    """Query Ripley API v2 products first, falling back to search HTML."""
+    """Query Ripley API v2 products across pages first, falling back to search HTML."""
     api_url = f"{RIPLEY_BASE_URL}/api/v2/products"
-    resp = client.get(
-        api_url,
-        params={"q": query, "page": "1", "sort": "discount_desc"},
-        headers=DEFAULT_HEADERS,
-    )
-    if resp.status_code == 200:
+    api_collected: list[Deal] = []
+    api_ok = False
+    for page in range(1, 9):
+        resp = client.get(
+            api_url,
+            params={"q": query, "page": str(page), "sort": "discount_desc"},
+            headers=DEFAULT_HEADERS,
+        )
+        if resp.status_code != 200:
+            break
         try:
             payload = resp.json()
             found: list[dict[str, Any]] = []
             _collect_ripley_product_dicts(payload, found)
-            if found:
-                return True, parse_ripley_products_list(
-                    found, category_name=category_name, min_discount_pct=min_discount_pct
-                )
+            if not found:
+                break
+            api_ok = True
+            parsed = parse_ripley_products_list(
+                found, category_name=category_name, min_discount_pct=min_discount_pct
+            )
+            api_collected.extend(parsed)
+            if not parsed:
+                break
         except ValueError:
-            pass
+            break
+    if api_ok:
+        return True, api_collected
 
     html_url = f"{RIPLEY_BASE_URL}/search/{quote(query)}"
     html_headers = {
@@ -279,7 +297,7 @@ def _fetch_ripley_category(
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     }
     collected: list[Deal] = []
-    for page in (1, 2):
+    for page in range(1, 6):
         html_resp = client.get(
             html_url,
             params={"sort": "discount_desc", "page": str(page)},
@@ -328,24 +346,28 @@ def scrape_ripley(
 
     try:
         log(f"Consultando {len(RIPLEY_SEARCH_TERMS)} categorías en simple.ripley.com.pe...")
-        client = HttpClient(timeout=timeout)
         blocked_count = 0
-        for category_name, query in RIPLEY_SEARCH_TERMS:
-            ok, parsed = _fetch_ripley_category(
-                client, category_name, query, min_discount_pct, log
-            )
-            if not ok:
-                blocked_count += 1
-                continue
 
-            result.categories_scanned += 1
-            result.raw_products_seen += len(parsed)
-            for deal in parsed:
-                if not include_marketplace and not deal.is_official_seller:
+        def _fetch_one(cat_name: str, q: str) -> tuple[bool, list[Deal]]:
+            cat_client = HttpClient(timeout=timeout)
+            return _fetch_ripley_category(cat_client, cat_name, q, min_discount_pct, log)
+
+        with ThreadPoolExecutor(max_workers=4) as cat_pool:
+            futures = [cat_pool.submit(_fetch_one, cat_name, q) for cat_name, q in RIPLEY_SEARCH_TERMS]
+            for fut in as_completed(futures):
+                ok, parsed = fut.result()
+                if not ok:
+                    blocked_count += 1
                     continue
-                existing = deals_by_key.get(deal.unique_key)
-                if existing is None or deal.discount_pct > existing.discount_pct:
-                    deals_by_key[deal.unique_key] = deal
+
+                result.categories_scanned += 1
+                result.raw_products_seen += len(parsed)
+                for deal in parsed:
+                    if not include_marketplace and not deal.is_official_seller:
+                        continue
+                    existing = deals_by_key.get(deal.unique_key)
+                    if existing is None or deal.discount_pct > existing.discount_pct:
+                        deals_by_key[deal.unique_key] = deal
 
         result.deals = sorted(
             (d for d in deals_by_key.values() if d.qualifies_fulfillment),

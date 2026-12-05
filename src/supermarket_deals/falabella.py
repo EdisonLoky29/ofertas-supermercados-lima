@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import urllib.error
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any, Callable
@@ -38,11 +39,23 @@ FALABELLA_STORES: tuple[FalabellaStoreConfig, ...] = (
         official_tokens=("tottus",),
         search_terms=(
             ("Abarrotes", "abarrotes"),
+            ("Arroz y Aceite", "arroz"),
+            ("Aceites", "aceite"),
+            ("Fideos y Pastas", "fideos"),
             ("Lácteos", "leche"),
+            ("Yogurt y Quesos", "yogurt"),
+            ("Galletas y Snacks", "galletas"),
+            ("Navidad y Panetones", "navidad"),
+            ("Chocolates y Dulces", "chocolate"),
+            ("Café e Infusiones", "cafe"),
             ("Bebidas", "bebidas"),
+            ("Cervezas y Vinos", "cerveza"),
             ("Carnes", "pollo"),
+            ("Congelados", "hamburguesa"),
             ("Limpieza", "detergente"),
+            ("Papel y Hogar", "papel higienico"),
             ("Cuidado Personal", "shampoo"),
+            ("Bebés", "panales"),
         ),
     ),
     FalabellaStoreConfig(
@@ -54,11 +67,17 @@ FALABELLA_STORES: tuple[FalabellaStoreConfig, ...] = (
         official_tokens=("falabella", "saga"),
         search_terms=(
             ("Tecnología", "celular"),
+            ("Televisores", "televisor"),
+            ("Cómputo", "laptop"),
+            ("Audio", "audifonos"),
             ("Electrohogar", "licuadora"),
+            ("Cocina Electro", "freidora"),
             ("Moda Hombre", "zapatillas"),
             ("Moda Mujer", "casaca"),
             ("Hogar", "colchon"),
             ("Belleza", "perfume"),
+            ("Juguetería", "juguetes"),
+            ("Navidad", "navidad"),
         ),
     ),
     FalabellaStoreConfig(
@@ -71,13 +90,16 @@ FALABELLA_STORES: tuple[FalabellaStoreConfig, ...] = (
         search_terms=(
             ("Herramientas", "taladro"),
             ("Muebles", "escritorio"),
+            ("Organización", "organizador"),
             ("Electrohogar", "ventilador"),
+            ("Cocina", "cocina"),
             ("Iluminación", "lampara"),
             ("Baño y Cocina", "griferia"),
             ("Limpieza y Jardín", "manguera"),
             ("Construcción", "cemento"),
             ("Pinturas", "pintura"),
             ("Pisos y Cerámicos", "porcelanato"),
+            ("Navidad", "navidad"),
         ),
     ),
 )
@@ -264,7 +286,7 @@ def _fetch_falabella_category(
     query: str,
     min_discount_pct: float,
     log: Callable[[str], None],
-    max_pages: int = 3,
+    max_pages: int = 10,
 ) -> tuple[bool, list[Deal]]:
     """Try Falabella browse JSON API across pages first, then HTML __NEXT_DATA__."""
     browse_url = f"{config.base_url}/s/browse/v1/listing/pe"
@@ -340,24 +362,30 @@ def scrape_falabella_store(
 
     try:
         log(f"Consultando {len(config.search_terms)} categorías en {config.base_url}...")
-        client = HttpClient(timeout=timeout)
         blocked_count = 0
-        for category_name, query in config.search_terms:
-            ok, parsed = _fetch_falabella_category(
-                client, config, category_name, query, min_discount_pct, log
-            )
-            if not ok:
-                blocked_count += 1
-                continue
 
-            result.categories_scanned += 1
-            result.raw_products_seen += len(parsed)
-            for deal in parsed:
-                if not include_marketplace and not deal.is_official_seller:
+        def _fetch_one(cat_name: str, q: str) -> tuple[bool, list[Deal]]:
+            cat_client = HttpClient(timeout=timeout)
+            return _fetch_falabella_category(
+                cat_client, config, cat_name, q, min_discount_pct, log, max_pages=10
+            )
+
+        with ThreadPoolExecutor(max_workers=5) as cat_pool:
+            futures = [cat_pool.submit(_fetch_one, cat_name, q) for cat_name, q in config.search_terms]
+            for fut in as_completed(futures):
+                ok, parsed = fut.result()
+                if not ok:
+                    blocked_count += 1
                     continue
-                existing = deals_by_key.get(deal.unique_key)
-                if existing is None or deal.discount_pct > existing.discount_pct:
-                    deals_by_key[deal.unique_key] = deal
+
+                result.categories_scanned += 1
+                result.raw_products_seen += len(parsed)
+                for deal in parsed:
+                    if not include_marketplace and not deal.is_official_seller:
+                        continue
+                    existing = deals_by_key.get(deal.unique_key)
+                    if existing is None or deal.discount_pct > existing.discount_pct:
+                        deals_by_key[deal.unique_key] = deal
 
         result.deals = sorted(
             (d for d in deals_by_key.values() if d.qualifies_fulfillment),

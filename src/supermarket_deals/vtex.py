@@ -583,9 +583,9 @@ def select_balanced_candidates(
 def scrape_vtex_store(
     store: VtexStoreConfig,
     min_discount_pct: float = 10.0,
-    max_pages_per_category: int = 3,
+    max_pages_per_category: int = 50,
     page_size: int = 50,
-    verify_top_logistics: int = 1500,
+    verify_top_logistics: int = 10000,
     include_marketplace: bool = False,
     postal_code: str | None = None,
     pickup_query: str | None = None,
@@ -632,7 +632,7 @@ def scrape_vtex_store(
             )
         official_ids = tuple(dict.fromkeys([*regional_sellers, *store.official_seller_ids]))
 
-        tree_url = f"{store.base_url}/api/catalog_system/pub/category/tree/1"
+        tree_url = f"{store.base_url}/api/catalog_system/pub/category/tree/2"
         status_code, tree_data = _fetch_json(client, tree_url, extra_headers=region_headers)
         if status_code in (403, 429):
             result.status = "blocked"
@@ -649,18 +649,37 @@ def scrape_vtex_store(
                 log(f"Aviso: árbol de categorías devolvió HTTP {status_code}.")
 
         category_queries: list[str | None] = [None]  # None => global best-discount feed
+        seen_fqs: set[str] = set()
         if isinstance(tree_data, list):
             for cat in tree_data:
                 cat_id = cat.get("id")
-                if cat_id is not None:
-                    category_queries.append(f"C:/{cat_id}/")
+                children = cat.get("children") or []
+                if isinstance(children, list) and children and cat_id is not None:
+                    for child in children:
+                        child_id = child.get("id")
+                        if child_id is not None:
+                            fq = f"C:/{cat_id}/{child_id}/"
+                            if fq not in seen_fqs:
+                                seen_fqs.add(fq)
+                                category_queries.append(fq)
+                elif cat_id is not None:
+                    fq = f"C:/{cat_id}/"
+                    if fq not in seen_fqs:
+                        seen_fqs.add(fq)
+                        category_queries.append(fq)
 
         result.categories_scanned = max(len(category_queries) - 1, 0)
-        log(f"{result.categories_scanned} categorías detectadas; buscando ofertas >= {min_discount_pct:.0f}%...")
+        effective_pages = min(max(max_pages_per_category, 1), 50)
+        log(f"{result.categories_scanned} categorías/subcategorías detectadas; navegando hasta {effective_pages} págs/cat (>= {min_discount_pct:.0f}%)...")
         search_url = f"{store.base_url}/api/catalog_system/pub/products/search"
 
-        for idx, fq in enumerate(category_queries):
-            for page in range(max_pages_per_category):
+        # Probe global feed first to confirm region_headers works
+        def _scan_category(fq: str | None, hdrs: dict[str, str]) -> tuple[int, int, list[tuple[Deal, str]]]:
+            cat_client = HttpClient(timeout=timeout)
+            cat_deals: list[tuple[Deal, str]] = []
+            raw_seen = 0
+            last_code = 200
+            for page in range(effective_pages):
                 start = page * page_size
                 end = start + page_size - 1
                 params: dict[str, Any] = {
@@ -671,25 +690,14 @@ def scrape_vtex_store(
                 if fq:
                     params["fq"] = fq
 
-                code, products = _fetch_json(
-                    client, search_url, params=params, extra_headers=region_headers
-                )
-                if idx == 0 and page == 0 and region_headers and (not isinstance(products, list) or not products):
-                    log("Región sin resultados en catálogo global; reintentando búsqueda estándar...")
-                    if not regional_sellers:
-                        region_headers = {}
-                    code, products = _fetch_json(client, search_url, params=params)
-                if code in (403, 429) and not deals_by_key:
-                    result.status = "blocked"
-                    result.error_message = f"HTTP {code} en búsqueda de productos."
-                    log(result.error_message)
-                    return result
+                code, products = _fetch_json(cat_client, search_url, params=params, extra_headers=hdrs)
+                if fq is None and page == 0 and hdrs and (not isinstance(products, list) or not products):
+                    code, products = _fetch_json(cat_client, search_url, params=params)
+                last_code = code
                 if not isinstance(products, list) or not products:
-                    if idx == 0 and page == 0:
-                        log(f"Catálogo global devolvió HTTP {code} sin productos.")
                     break
 
-                result.raw_products_seen += len(products)
+                raw_seen += len(products)
                 low_discount_streak = 0
                 for raw in products:
                     deal = parse_vtex_product(
@@ -705,29 +713,46 @@ def scrape_vtex_store(
                         continue
                     if not include_marketplace and not deal.is_official_seller:
                         continue
-                    existing = deals_by_key.get(deal.unique_key)
-                    if existing is None or deal.discount_pct > existing.discount_pct:
-                        deals_by_key[deal.unique_key] = deal
-                        seller_id = regional_sellers[0] if regional_sellers else "1"
-                        for item in raw.get("items") or []:
-                            if str(item.get("itemId") or "") == deal.sku_id:
-                                best_seller = _select_best_seller(
-                                    item.get("sellers") or [],
-                                    official_ids,
-                                    regional_ids=regional_tuple,
-                                    min_stock=min_stock,
-                                    store=store,
-                                )
-                                if best_seller:
-                                    seller_id = str(best_seller.get("sellerId") or seller_id)
-                                break
-                        seller_by_key[deal.unique_key] = seller_id
+                    seller_id = regional_sellers[0] if regional_sellers else "1"
+                    for item in raw.get("items") or []:
+                        if str(item.get("itemId") or "") == deal.sku_id:
+                            best_seller = _select_best_seller(
+                                item.get("sellers") or [],
+                                official_ids,
+                                regional_ids=regional_tuple,
+                                min_stock=min_stock,
+                                store=store,
+                            )
+                            if best_seller:
+                                seller_id = str(best_seller.get("sellerId") or seller_id)
+                            break
+                    cat_deals.append((deal, seller_id))
 
                 if len(products) < page_size or low_discount_streak == len(products):
                     break
+            return last_code, raw_seen, cat_deals
 
-            if idx > 0 and idx % 5 == 0:
-                log(f"Progreso: {idx}/{len(category_queries) - 1} categorías ({len(deals_by_key)} candidatas)...")
+        with ThreadPoolExecutor(max_workers=6) as cat_pool:
+            cat_futures = [cat_pool.submit(_scan_category, fq, region_headers) for fq in category_queries]
+            blocked_codes = 0
+            for completed_idx, fut in enumerate(as_completed(cat_futures), start=1):
+                code, raw_seen, cat_deals = fut.result()
+                result.raw_products_seen += raw_seen
+                if code in (403, 429) and raw_seen == 0:
+                    blocked_codes += 1
+                for deal, seller_id in cat_deals:
+                    existing = deals_by_key.get(deal.unique_key)
+                    if existing is None or deal.discount_pct > existing.discount_pct:
+                        deals_by_key[deal.unique_key] = deal
+                        seller_by_key[deal.unique_key] = seller_id
+                if completed_idx % 20 == 0:
+                    log(f"Progreso: {completed_idx}/{len(category_queries)} secciones ({len(deals_by_key)} candidatas)...")
+
+        if blocked_codes == len(category_queries) and not deals_by_key:
+            result.status = "blocked"
+            result.error_message = "HTTP 403/429 en búsqueda de productos."
+            log(result.error_message)
+            return result
 
         ranked = sorted(
             deals_by_key.values(),
@@ -776,7 +801,7 @@ def scrape_vtex_store(
             if usable:
                 simulation_supported = True
                 if len(candidates) > probed_count:
-                    with ThreadPoolExecutor(max_workers=20) as sim_pool:
+                    with ThreadPoolExecutor(max_workers=30) as sim_pool:
                         futures = [
                             sim_pool.submit(
                                 _simulate_single_deal,
