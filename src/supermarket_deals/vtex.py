@@ -649,24 +649,38 @@ def scrape_vtex_store(
                 log(f"Aviso: árbol de categorías devolvió HTTP {status_code}.")
 
         category_queries: list[str | None] = [None]  # None => global best-discount feed
-        seen_fqs: set[str] = set()
+        level1_queries: list[str] = []
+        level2_queries: list[str] = []
+        seen_l1: set[str] = set()
+        seen_l2: set[str] = set()
         if isinstance(tree_data, list):
             for cat in tree_data:
                 cat_id = cat.get("id")
+                if cat_id is not None:
+                    fq1 = f"C:/{cat_id}/"
+                    if fq1 not in seen_l1:
+                        seen_l1.add(fq1)
+                        level1_queries.append(fq1)
                 children = cat.get("children") or []
                 if isinstance(children, list) and children and cat_id is not None:
                     for child in children:
                         child_id = child.get("id")
                         if child_id is not None:
-                            fq = f"C:/{cat_id}/{child_id}/"
-                            if fq not in seen_fqs:
-                                seen_fqs.add(fq)
-                                category_queries.append(fq)
+                            fq2 = f"C:/{cat_id}/{child_id}/"
+                            if fq2 not in seen_l2:
+                                seen_l2.add(fq2)
+                                level2_queries.append(fq2)
                 elif cat_id is not None:
-                    fq = f"C:/{cat_id}/"
-                    if fq not in seen_fqs:
-                        seen_fqs.add(fq)
-                        category_queries.append(fq)
+                    fq1 = f"C:/{cat_id}/"
+                    if fq1 not in seen_l2:
+                        seen_l2.add(fq1)
+                        level2_queries.append(fq1)
+
+        # Stores like Plaza Vea / Makro have 2,000+ level-2 subcategories; use level-1 for those
+        if len(level2_queries) > 350 and level1_queries:
+            category_queries.extend(level1_queries)
+        else:
+            category_queries.extend(level2_queries)
 
         result.categories_scanned = max(len(category_queries) - 1, 0)
         effective_pages = min(max(max_pages_per_category, 1), 50)
