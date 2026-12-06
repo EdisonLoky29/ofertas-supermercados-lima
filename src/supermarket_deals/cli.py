@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
@@ -164,6 +166,27 @@ def run_scrape(
     return all_deals, store_results, paths
 
 
+def _acquire_run_lock(output_dir: Path) -> object | None:
+    """Acquire a non-blocking cross-process lockfile so two scrapes never overlap."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = output_dir / ".scrape.lock"
+    fh = lock_path.open("a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fh
+    except OSError:
+        fh.close()
+        return None
+
+
 def main(argv: list[str] | None = None) -> int:
     """Parse CLI arguments, execute scraping, and print a concise summary."""
     parser = argparse.ArgumentParser(
@@ -282,26 +305,36 @@ def main(argv: list[str] | None = None) -> int:
             docs_dir=DEFAULT_DOCS_DIR,
         )
     else:
-        selected = (
-            {s.strip().lower() for s in args.stores.split(",") if s.strip()}
-            if args.stores.strip()
-            else None
-        )
+        lock_fh = _acquire_run_lock(args.output_dir)
+        if lock_fh is None:
+            print("Ya hay otra ejecución en curso; saliendo para evitar duplicados.", flush=True)
+            return 0
+        try:
+            selected = (
+                {s.strip().lower() for s in args.stores.split(",") if s.strip()}
+                if args.stores.strip()
+                else None
+            )
 
-        deals, results, paths = run_scrape(
-            min_discount_pct=args.min_discount,
-            max_pages_per_category=args.pages,
-            verify_top_logistics=args.verify_logistics,
-            include_marketplace=args.include_marketplace,
-            postal_code=args.postal_code,
-            pickup_query=args.pickup,
-            min_stock=args.min_stock,
-            selected_stores=selected,
-            store_type_filter=args.store_type,
-            output_dir=args.output_dir,
-            docs_dir=DEFAULT_DOCS_DIR,
-            quiet=args.quiet,
-        )
+            deals, results, paths = run_scrape(
+                min_discount_pct=args.min_discount,
+                max_pages_per_category=args.pages,
+                verify_top_logistics=args.verify_logistics,
+                include_marketplace=args.include_marketplace,
+                postal_code=args.postal_code,
+                pickup_query=args.pickup,
+                min_stock=args.min_stock,
+                selected_stores=selected,
+                store_type_filter=args.store_type,
+                output_dir=args.output_dir,
+                docs_dir=DEFAULT_DOCS_DIR,
+                quiet=args.quiet,
+            )
+        finally:
+            try:
+                lock_fh.close()
+            except OSError:
+                pass
 
     print("\n=== Resumen por tienda ===", flush=True)
     for res in results:
